@@ -9,7 +9,9 @@ where
 * W is one of three spatial structures (``W_TYPES``), row-standardized and
   divided by its largest singular value,
 * each row X_{t,i} (K covariates) follows a linear non-Gaussian acyclic
-  model X = B_X X + e with a random DAG B_X and uniform e,
+  model X = B_X X + e with a random DAG B_X and uniform e; with
+  ``x_spatial > 0`` each covariate is additionally smoothed over the grid
+  with a Gaussian kernel, so that the covariates are spatially dependent,
 * eps_t ~ Uniform(-1, 1).
 """
 
@@ -46,6 +48,7 @@ class SimulationConfig:
     range_dist: float = 100     # radius of the edges from the peak (Type 1, 2)
     peak_idx: int = 0           # source column of Type 2
     burn_in: int = 50
+    x_spatial: float = 0.0      # bandwidth of the Gaussian kernel smoothing X over the grid (0: none)
 
 
 # --------------------------------------------------------------------------
@@ -172,6 +175,14 @@ def _sample_X_from_dag(Bx, T_tot, N, x_noise_scale, rng):
     return E @ Sx.T
 
 
+def smoothing_matrix(n, bandwidth):
+    """Row-standardized Gaussian kernel on the n x n grid, scaled to keep the variance of X."""
+    coords = np.array([(i, j) for i in range(n) for j in range(n)], dtype=float)
+    S = np.exp(-cdist(coords, coords) ** 2 / (2 * bandwidth ** 2))
+    S /= S.sum(axis=1, keepdims=True)
+    return S / np.sqrt(np.mean((S ** 2).sum(axis=1)))
+
+
 def simulate(cfg: SimulationConfig, W, beta, seed=0):
     """Generate Y and X from the SAR model.
 
@@ -200,6 +211,8 @@ def simulate(cfg: SimulationConfig, W, beta, seed=0):
 
     Bx = _build_x_dag(len(beta), cfg.edge_prob, cfg.weight_min, cfg.weight_max, rng)
     X = _sample_X_from_dag(Bx, T_tot, N, cfg.x_noise_scale, rng)
+    if cfg.x_spatial > 0:  # spatially dependent covariates (the random numbers are unchanged)
+        X = np.einsum("pq,tqk->tpk", smoothing_matrix(cfg.grid_size, cfg.x_spatial), X)
     eps = rng.uniform(-cfg.noise_eps, cfg.noise_eps, size=(T_tot, N))
 
     Y = np.zeros((T_tot, N), dtype=float)

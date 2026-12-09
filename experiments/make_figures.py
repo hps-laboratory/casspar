@@ -34,16 +34,18 @@ FIG_DIR = HERE / "figures"
 
 # CSV -> (output name, keyword arguments of plotting.plot_mae)
 MAE_FIGURES = {
-    "mae_beta.csv": ("beta_MAE", dict(methods=["LR", "CASSPAR", "LiNGAM"], sharey="col", ymax={"Type 1": 0.2})),
-    "mae_W.csv": ("W_MAE", dict(methods=["CASSPAR"], sharey=True)),
-    "mae_y.csv": ("y_MAE", dict(methods=["LR", "CASSPAR", "LiNGAM"], sharey="col")),
+    "mae_beta.csv": ("beta_MAE", dict(sharey="col", ymax={"Type 1": 0.2})),
+    "mae_W.csv": ("W_MAE", dict(sharey=True)),
+    "mae_y.csv": ("y_MAE", dict(sharey="col")),
 }
 
 
 def single_runs(T=1000, P=49):
-    """Single runs of the paper (seed=None) -> true / estimated W for each type."""
+    """Single runs of the paper (seed=None) -> true W and the W estimated by each CASSPAR variant."""
     runs = {w: run_one(W_type=w, P=P, T=T, seed=None, return_arrays=True) for w in W_TYPES}
-    return {w: r["W_true"] for w, r in runs.items()}, {w: r["W_hat"] for w, r in runs.items()}
+    variants = list(next(iter(runs.values()))["W_hat"])
+    return ({w: r["W_true"] for w, r in runs.items()},
+            {v: {w: r["W_hat"][v] for w, r in runs.items()} for v in variants})
 
 
 def save(fig, name, out_dir):
@@ -65,7 +67,8 @@ def main():
     W_true, W_hat = single_runs()
     save(plotting.plot_W_types(W_true, kind="arrows", titles=True), "W_true_arrows", args.out)
     save(plotting.plot_W_types(W_true), "W_true_heatmap", args.out)
-    save(plotting.plot_W_types(W_hat), "W_estimated_heatmap", args.out)
+    for variant, Ws in W_hat.items():  # CASSPAR-v0.1, CASSPAR-DAG, CASSPAR-ICA
+        save(plotting.plot_W_types(Ws), f"W_estimated_heatmap_{variant}", args.out)
 
     # Fig. 6: MAE of beta, W and Y
     for fname, (name, kwargs) in MAE_FIGURES.items():

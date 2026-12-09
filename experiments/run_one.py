@@ -1,6 +1,17 @@
-"""One run of the numerical example: generate data, fit LR / CASSPAR / LiNGAM, evaluate.
+"""One run of the numerical example: generate data, fit the methods, evaluate.
 
-Procedure (identical to the paper):
+Methods:
+
+* ``LR``: linear regression of y on X (pooled over locations).
+* ``LiNGAM``: DirectLiNGAM on [X, y] (pooled over locations).
+* ``CASSPAR-v0.1``: version 0.1 (DirectLiNGAM on Y itself, 2SLS without sample splitting).
+* ``CASSPAR-DAG``: covariates partialled out, DirectLiNGAM, sample-split 2SLS.
+* ``CASSPAR-ICA``: covariates partialled out, ICA (no acyclicity), sample-split 2SLS.
+
+For CASSPAR-DAG / CASSPAR-ICA, beta and rho of the 2SLS *without* sample
+splitting (same W) are also reported (``..._nosplit``).
+
+Procedure:
 
 1. Generate W, beta, Y and X (``simulation.py``).
 2. Standardize X and Y (pooled over samples and locations).
@@ -16,18 +27,24 @@ from sklearn.metrics import mean_absolute_error
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
-from casspar import CASSPAR
+from casspar import CASSPAR, diagnose
+from casspar.casspar import _two_stage_least_squares
 
 try:
     from . import simulation as sim
 except ImportError:
     import simulation as sim
 
-METHODS = ("LR", "CASSPAR", "LiNGAM")
+METHODS = ("LR", "LiNGAM", "CASSPAR-v0.1", "CASSPAR-DAG", "CASSPAR-ICA")
+CASSPAR_VARIANTS = {
+    "CASSPAR-v0.1": dict(residualize=False, n_splits=None),
+    "CASSPAR-DAG": dict(method="dag"),
+    "CASSPAR-ICA": dict(method="ica"),
+}
 
 
 def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
-            n_lags=10, return_arrays=False):
+            n_lags=10, x_spatial=0.0, n_splits=2, diagnostics=False, return_arrays=False):
     """Run one condition with one seed.
 
     Parameters
@@ -45,6 +62,16 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
     K, rho, beta_scale : DGP parameters.
     n_lags : int
         ``n_lags`` of CASSPAR.
+    x_spatial : float
+        Bandwidth of the spatial smoothing of X (0: independent over locations).
+    n_splits : int
+        Number of folds of the sample splitting of CASSPAR-DAG / CASSPAR-ICA.
+        The default (2) reproduces the stored results. With ``n_splits >= 2``,
+        the 2SLS without splitting (``V = 1``, the default of the paper and of
+        ``casspar.CASSPAR``) is also run with the same W and reported in the
+        ``*_nosplit`` keys.
+    diagnostics : bool
+        If True, also compute the acyclicity index and the independence tests.
     return_arrays : bool
         If True, also return the true / estimated W and beta.
 
@@ -60,7 +87,8 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
     est_seed = 42 if seed is None else seed
 
     # 1. data
-    cfg = sim.SimulationConfig(grid_size=grid_size, T=T, K=K, W_type=W_type, rho=rho)
+    cfg = sim.SimulationConfig(grid_size=grid_size, T=T, K=K, W_type=W_type, rho=rho,
+                               x_spatial=x_spatial)
     beta = sim.make_beta(seed, scale=beta_scale)[:K]
     W_true = sim.make_W(cfg)
     Y, X, _ = sim.simulate(cfg, W_true, beta, seed=sim_seed)
@@ -81,34 +109,54 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
 
     # 4. fit
     lr = LinearRegression().fit(X_train_flat, Y_train.ravel())
-
-    casspar = CASSPAR(n_lags=n_lags, random_state=est_seed).fit(Y_train, X_train)
-
     lingam = DirectLiNGAM(measure="pwling").fit(np.column_stack([X_train_flat, Y_train.ravel()]))
     B = lingam.adjacency_matrix_  # the last variable is Y
 
-    beta_hat = {
-        "LR": to_original_scale(lr.coef_),
-        "CASSPAR": to_original_scale(casspar.coef_),
-        "LiNGAM": to_original_scale(B[K, :K]),
-    }
-    Y_pred = {
-        "LR": lr.predict(X_test_flat).reshape(Y_test.shape),
-        "CASSPAR": casspar.predict(X_test),
-        "LiNGAM": (X_test_flat @ B[K, :K]).reshape(Y_test.shape),
-    }
+    beta_hat = {"LR": to_original_scale(lr.coef_), "LiNGAM": to_original_scale(B[K, :K])}
+    Y_pred = {"LR": lr.predict(X_test_flat).reshape(Y_test.shape),
+              "LiNGAM": (X_test_flat @ B[K, :K]).reshape(Y_test.shape)}
+
+    A_true = rho * W_true
+    off_diag = ~np.eye(P, dtype=bool)
+    norm_A = np.linalg.norm(A_true[off_diag])
+    result = {"W_type": W_type, "P": P, "T": T, "seed": seed, "x_spatial": x_spatial}
+    arrays = {}
+    for m, kwargs in CASSPAR_VARIANTS.items():
+        if "n_splits" not in kwargs:
+            kwargs = dict(kwargs, n_splits=n_splits)
+        try:
+            model = CASSPAR(n_lags=n_lags, random_state=est_seed, **kwargs).fit(Y_train, X_train)
+        except ValueError as exc:  # e.g. too few samples to partial out the covariates
+            result[f"error_{m}"] = str(exc)
+            continue
+        W_hat, A_hat = model.spatial_weight_matrix_, model.adjacency_matrix_
+        beta_hat[m] = to_original_scale(model.coef_)
+        Y_pred[m] = model.predict(X_test)
+        result[f"rho_hat_{m}"] = model.rho_
+        result[f"W_MAE_{m}"] = float(np.mean(np.abs(W_true[off_diag] - W_hat[off_diag])))
+        result[f"A_MAE_{m}"] = float(np.mean(np.abs(A_true[off_diag] - A_hat[off_diag])))
+        result[f"A_relerr_{m}"] = float(np.linalg.norm((A_true - A_hat)[off_diag]) / norm_A)
+        result[f"rhoW_relerr_{m}"] = float(
+            np.linalg.norm((A_true - model.rho_ * W_hat)[off_diag]) / norm_A)
+        if kwargs["n_splits"]:  # 2SLS without sample splitting, with the same W
+            coef, rho_ns, _ = _two_stage_least_squares(Y_train, X_train, W_hat, n_lags=n_lags)
+            result[f"rho_hat_{m}_nosplit"] = rho_ns
+            result[f"beta_MAE_{m}_nosplit"] = float(mean_absolute_error(beta, to_original_scale(coef)))
+        arrays[m] = W_hat
 
     # 5. evaluate
-    off_diag = ~np.eye(P, dtype=bool)
-    W_hat = casspar.spatial_weight_matrix_
-    result = {"W_type": W_type, "P": P, "T": T, "seed": seed,
-              "rho_hat_CASSPAR": casspar.rho_,
-              "W_MAE_CASSPAR": float(np.mean(np.abs(W_true[off_diag] - W_hat[off_diag])))}
-    for m in METHODS:
+    for m in beta_hat:
         result[f"beta_MAE_{m}"] = float(mean_absolute_error(beta, beta_hat[m]))
         result[f"y_MAE_{m}"] = float(mean_absolute_error(Y_test.ravel(), Y_pred[m].ravel()))
 
+    if diagnostics:
+        try:
+            d = diagnose(Y_train, X_train, random_state=est_seed)
+            result.update({k: float(v) for k, v in d.items() if np.isscalar(v)})
+        except ValueError as exc:
+            result["error_diagnostics"] = str(exc)
+
     if return_arrays:
-        result.update(W_true=W_true, W_hat=W_hat, beta_true=beta,
-                      **{f"beta_{m}": beta_hat[m] for m in METHODS})
+        result.update(W_true=W_true, W_hat=arrays, beta_true=beta,
+                      **{f"beta_{m}": v for m, v in beta_hat.items()})
     return result

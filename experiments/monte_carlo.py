@@ -36,20 +36,30 @@ PAPER_GRID = dict(
     seed=list(range(200)),
 )
 # Small grid to check that everything works
-QUICK_GRID = dict(W_type=list(W_TYPES), P=[9, 25], T=[200, 400], seed=list(range(3)))
+QUICK_GRID = dict(W_type=list(W_TYPES), P=[9, 25], T=[400, 600], seed=list(range(3)))
+# Grids of the revision (run with --n-seeds 200)
+REVISION_GRID = dict(W_type=list(W_TYPES), P=[9, 25, 49], T=[400, 1000, 2000],
+                     seed=list(range(10)), x_spatial=[0.0, 1.5])
+LARGE_T_GRID = dict(W_type=list(W_TYPES), P=[25], T=[6000], seed=list(range(10)), x_spatial=[0.0, 1.5])
+DIAGNOSTICS_GRID = dict(W_type=list(W_TYPES), P=[25], T=[2000, 6000], seed=list(range(10)),
+                        x_spatial=[1.5], diagnostics=[True])
+GRIDS = dict(paper=PAPER_GRID, quick=QUICK_GRID, revision=REVISION_GRID, large_t=LARGE_T_GRID,
+             diagnostics=DIAGNOSTICS_GRID)
 
 DEFAULT_OUT = Path(__file__).resolve().parent / "results" / "mc"
 
 
-def _run_id(W_type, P, T, seed):
-    return f"{W_type}_P{P}_T{T}_seed{seed}"
+def _run_id(W_type, P, T, seed, x_spatial=0.0, diagnostics=False):
+    return f"{W_type}_P{P}_T{T}_seed{seed}_xs{x_spatial}" + ("_diag" if diagnostics else "")
 
 
-def _job(W_type, P, T, seed):
+def _job(W_type, P, T, seed, x_spatial=0.0, diagnostics=False):
     t0 = time.time()
-    row = {"run_id": _run_id(W_type, P, T, seed), "W_type": W_type, "P": P, "T": T, "seed": seed}
+    row = {"run_id": _run_id(W_type, P, T, seed, x_spatial, diagnostics), "W_type": W_type, "P": P,
+           "T": T, "seed": seed, "x_spatial": x_spatial}
     try:
-        row.update(run_one(W_type=W_type, P=P, T=T, seed=seed))
+        row.update(run_one(W_type=W_type, P=P, T=T, seed=seed, x_spatial=x_spatial,
+                           diagnostics=diagnostics))
         row["status"] = "ok"
     except Exception as exc:  # keep the other runs going
         row.update(status="error", error=f"{type(exc).__name__}: {exc}",
@@ -80,8 +90,10 @@ def run_monte_carlo(grid, out_dir=DEFAULT_OUT, n_jobs=1):
         with open(path) as f:
             done = {json.loads(line)["run_id"] for line in f if line.strip()}
 
-    jobs = [c for c in product(grid["W_type"], grid["P"], grid["T"], grid["seed"])
-            if _run_id(*c) not in done]
+    jobs = [c for c in product(grid["seed"], grid["P"], grid["T"], grid["W_type"],
+                               grid.get("x_spatial", [0.0]), grid.get("diagnostics", [False]))]
+    jobs = [(w, p, t, s, x, d) for s, p, t, w, x, d in jobs]  # seed by seed, so partial results are balanced
+    jobs = [c for c in jobs if _run_id(*c) not in done]
     print(f"{len(jobs)} runs to do ({len(done)} already done) -> {path}")
 
     with open(path, "a") as f:
@@ -98,16 +110,19 @@ def run_monte_carlo(grid, out_dir=DEFAULT_OUT, n_jobs=1):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--quick", action="store_true", help="run a small grid (P=9,25, T=200,400, 3 seeds)")
+    parser.add_argument("--quick", action="store_true", help="run a small grid (P=9,25, T=400,600, 3 seeds)")
+    parser.add_argument("--grid", choices=sorted(GRIDS), default=None,
+                        help="grid to run (default: paper; --quick is the same as --grid quick)")
     parser.add_argument("--n-seeds", type=int, default=None, help="number of seeds (default: 200)")
     parser.add_argument("--n-jobs", type=int, default=1, help="number of parallel jobs (-1: all cores)")
     parser.add_argument("--out", type=Path, default=None, help=f"output directory (default: {DEFAULT_OUT})")
     args = parser.parse_args()
 
-    grid = dict(QUICK_GRID if args.quick else PAPER_GRID)
+    name = args.grid or ("quick" if args.quick else "paper")
+    grid = dict(GRIDS[name])
     if args.n_seeds is not None:
         grid["seed"] = list(range(args.n_seeds))
-    out = args.out or (DEFAULT_OUT.parent / "mc_quick" if args.quick else DEFAULT_OUT)
+    out = args.out or (DEFAULT_OUT if name == "paper" else DEFAULT_OUT.parent / f"mc_{name}")
     run_monte_carlo(grid, out_dir=out, n_jobs=args.n_jobs)
 
     try:  # imported here because aggregate.py imports load_results from this module

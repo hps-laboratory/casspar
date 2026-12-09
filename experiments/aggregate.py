@@ -8,7 +8,7 @@ Usage::
     python experiments/aggregate.py experiments/results/mc --out experiments/data
 
 Writes ``mae_beta.csv``, ``mae_W.csv`` and ``mae_y.csv`` with the columns
-``P, type, T, method, n_seed, mean, std, median, q25, q75``.
+``x_spatial, P, type, T, method, n_seed, mean, std, median, q25, q75``.
 """
 
 import argparse
@@ -27,10 +27,17 @@ except ImportError:
     from simulation import W_TYPE_LABELS
 
 # CSV file -> (metric prefix, methods)
+_CASSPAR = tuple(m for m in METHODS if m.startswith("CASSPAR"))
+_NEW = tuple(m for m in _CASSPAR if m != "CASSPAR-v0.1")
 METRICS = {
-    "mae_beta.csv": ("beta_MAE", METHODS),
-    "mae_W.csv": ("W_MAE", ("CASSPAR",)),
+    "mae_beta.csv": ("beta_MAE", METHODS + tuple(f"{m}_nosplit" for m in _NEW)),
+    "mae_W.csv": ("W_MAE", _CASSPAR),
+    "mae_A.csv": ("A_MAE", _CASSPAR),
+    "relerr_A.csv": ("A_relerr", _CASSPAR),
+    "relerr_rhoW.csv": ("rhoW_relerr", _CASSPAR),
+    "rho_hat.csv": ("rho_hat", _CASSPAR + tuple(f"{m}_nosplit" for m in _NEW)),
     "mae_y.csv": ("y_MAE", METHODS),
+    "diagnostics.csv": ("", ("kappa", "indep_dag", "indep_ica", "indep_holm_dag", "indep_holm_ica")),
 }
 
 
@@ -50,13 +57,18 @@ def summarize(values):
 def aggregate(df, prefix, methods):
     """Collapse the seeds of a results DataFrame into summary statistics (long format)."""
     records = []
-    for (P, W_type, T), g in df.groupby(["P", "W_type", "T"]):
+    if "x_spatial" not in df:
+        df = df.assign(x_spatial=0.0)
+    for (xs, P, W_type, T), g in df.groupby(["x_spatial", "P", "W_type", "T"]):
         for m in methods:
-            col = f"{prefix}_{m}"
+            col = f"{prefix}_{m}" if prefix else m
             if col in g and g[col].notna().any():
-                records.append(dict(P=int(P), type=W_TYPE_LABELS[W_type], T=int(T), method=m,
-                                    **summarize(g[col])))
-    return pd.DataFrame(records).sort_values(["P", "type", "method", "T"]).reset_index(drop=True)
+                records.append(dict(x_spatial=float(xs), P=int(P), type=W_TYPE_LABELS[W_type], T=int(T),
+                                    method=m, **summarize(g[col])))
+    if not records:
+        return pd.DataFrame()
+    return (pd.DataFrame(records).sort_values(["x_spatial", "P", "type", "method", "T"])
+            .reset_index(drop=True))
 
 
 def aggregate_results(results_dir, out_dir=None):
@@ -65,8 +77,10 @@ def aggregate_results(results_dir, out_dir=None):
     out.mkdir(parents=True, exist_ok=True)
     df = load_results(results_dir)
     for fname, (prefix, methods) in METRICS.items():
-        aggregate(df, prefix, methods).to_csv(out / fname, index=False)
-        print(f"saved -> {out / fname}")
+        table = aggregate(df, prefix, methods)
+        if len(table):
+            table.to_csv(out / fname, index=False)
+            print(f"saved -> {out / fname}")
 
 
 def main():
