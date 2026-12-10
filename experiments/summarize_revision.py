@@ -45,8 +45,8 @@ def main():
             for fname, title, methods, digits in (
                 ("relerr_A.csv", "Relative error of rho W", casspar, 2),
                 ("mae_beta.csv", "MAE of beta",
-                 ["LR", "LiNGAM", "CASSPAR-v0.1", "CASSPAR-DAG", "CASSPAR-DAG_nosplit",
-                  "CASSPAR-ICA", "CASSPAR-ICA_nosplit"], 3),
+                 ["LR", "LiNGAM", "CASSPAR-v0.1", "CASSPAR-DAG", "CASSPAR-ICA"], 3),
+                ("rho_hat.csv", "Estimated rho (true: 0.7)", casspar, 2),
             ):
                 df = pd.read_csv(rev / fname)
                 df = df[df["x_spatial"] == xs]
@@ -63,6 +63,7 @@ def main():
                                      ("mae_beta.csv", "MAE of beta", 3), ("rho_hat.csv", "Estimated rho (true: 0.7)", 3)):
             df = pd.read_csv(large / fname)
             df["X"] = df["x_spatial"].map(X_NAME)
+            df = df[~df["method"].str.endswith("_nosplit")]
             out += [f"### {title}", "", md_table(df.pivot_table(index=["X", "type"], columns="method", values="median"), digits), ""]
     if (diag / "diagnostics.csv").exists():
         df = pd.read_csv(diag / "diagnostics.csv")
@@ -75,9 +76,22 @@ def main():
             g = g.set_index("method")
             k = g.loc["kappa"]
             rows.append({"type": tp, "T": T, "kappa": f"{k['median']:.3f} [{k['q25']:.3f}, {k['q75']:.3f}]",
+                         "kappa undefined": float(g.loc["kappa_undefined", "mean"]),
+                         "DAG chosen (kappa < 0.05)": float(g.loc["dag_chosen", "mean"]),
                          "indep (DAG)": float(g.loc["indep_dag", "median"]),
                          "indep (ICA)": float(g.loc["indep_ica", "median"])})
         out += [md_table(pd.DataFrame(rows).set_index("type")), ""]
+    split = DATA / "splitting"
+    if (split / "mae_beta.csv").exists():
+        n = int(pd.read_csv(split / "mae_beta.csv")["n_seed"].max())
+        out += [f"## 4. Sample splitting in Step 2 (P = 49, {n} seeds)", "",
+                "No suffix: V = 2 (two-fold splitting); `_nosplit`: V = 1 (same W, the default).", ""]
+        methods = ["CASSPAR-DAG_nosplit", "CASSPAR-DAG", "CASSPAR-ICA_nosplit", "CASSPAR-ICA"]
+        for fname, title, digits in (("mae_beta.csv", "MAE of beta", 3), ("rho_hat.csv", "Estimated rho (true: 0.7)", 2)):
+            df = pd.read_csv(split / fname)
+            df["X"] = df["x_spatial"].map(X_NAME)
+            t = df[df["method"].isin(methods)].pivot_table(index=["X", "type", "T"], columns="method", values="median")
+            out += [f"### {title}", "", md_table(t[[m for m in methods if m in t.columns]], digits), ""]
     (DATA / "SUMMARY.md").write_text("\n".join(out))
     print(f"saved -> {DATA / 'SUMMARY.md'}")
 

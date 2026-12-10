@@ -26,15 +26,16 @@ where $\xi$ stacks the covariates of all locations. $\Pi$ is estimated by least 
 - `method="dag"` (**CASSPAR-DAG**): [DirectLiNGAM](https://github.com/cdt15/lingam), which assumes that $W$ is a directed acyclic graph (DAG), or
 - `method="ica"` (**CASSPAR-ICA**): FastICA (log-cosh contrast). The permutation of the rows of the unmixing matrix is fixed by the linear assignment that maximizes $\sum_i \log|u_{\pi(i) i}|$, and the scaling by the unit diagonal of $I - A$. $W$ may be symmetric or cyclic. Small elements are pruned with the threshold $3 \times 1.4826 \times \mathrm{MAD}$ of the off-diagonal elements (assumes a sparse $W$).
 
-$\widehat W$ is obtained by row-standardizing $\widehat A$.
+$\widehat W$ is obtained by row-standardizing $\widehat A$ (rows estimated as zero are kept as zero), so that $\widehat W$ is nonnegative and row-standardized as in the SAR model and $\rho$ is the common row sum of $A$. (Version 0.1 also divided $\widehat W$ by its largest singular value; this is available as `spectral_norm_normalize=True` but is not used in the paper.)
 
-**Step 2 (phase 2): estimation of $\rho$ and $\beta$** by two-stage least squares (2SLS) with the instruments $[X, \widehat W X, \dots, \widehat W^L X]$. By default (`n_splits=None`, $V = 1$ in the paper) the $\widehat W$ estimated from all samples is used. With `n_splits >= 2`, the spatial lag and the instruments of each sample are built with a $\widehat W$ estimated from the other folds, so that the instruments are exogenous in finite samples; this was less accurate in the numerical example because each $\widehat W$ is estimated from fewer samples.
+**Step 2 (phase 2): estimation of $\rho$ and $\beta$** by two-stage least squares (2SLS) with the instruments $[1, X, \widehat W X, \dots, \widehat W^L X]$. Both stages use an SVD-based least-squares solver, so the estimator is well defined when the instruments are linearly dependent (e.g. $\widehat W^\ell = O$ beyond the longest path of a DAG). By default (`n_splits=None`, $V = 1$ in the paper) the $\widehat W$ estimated from all samples is used. With `n_splits >= 2`, the spatial lag and the instruments of each sample are built with a $\widehat W$ estimated from the other folds, so that the instruments are exogenous in finite samples; this was less accurate in the numerical example because each $\widehat W$ is estimated from fewer samples.
 
 ### Assumptions and theoretical results
 
 1. The errors $e$ are non-Gaussian and mutually independent across locations.
-2. The covariates are independent of the errors, have finite second moments and a positive definite covariance matrix, and `n_samples > n_locations * n_covariates` (needed to partial them out; otherwise use `ridge_alpha > 0`).
-3. CASSPAR-ICA (stability): $\sum_j |a_{ij}| < 1$ for every row, i.e., $I - A$ is strictly diagonally dominant by rows. This follows from $|\rho| < 1$ and a row-standardized $W$.
+   $W$ has a zero diagonal, so that $a_{ii} = 0$.
+2. The covariates are independent of the errors, have finite second moments and a positive definite covariance matrix, and `n_samples > n_locations * n_covariates + 1` (needed to partial them out after centering; otherwise use `ridge_alpha > 0`).
+3. CASSPAR-ICA (diagonal dominance): $\sum_{j \ne i} |a_{ij}| < 1$ for every row, i.e., $I - A$ is strictly diagonally dominant by rows. This follows from $|\rho| < 1$ and a nonnegative row-standardized $W$. (Stability in the usual sense, $\lim_t A^t = 0$, is not sufficient when cycles intersect.)
 4. CASSPAR-DAG (acyclicity): $W$ is a DAG.
 
 Under these assumptions the paper shows that $A$ and $\beta$ are identified for a DAG (Proposition 1) and, without acyclicity, under the stability condition (Proposition 2; the diagonal dominance removes the permutation indeterminacy of ICA, which refines Lacerda et al., 2008). Proposition 3 gives the validity of the IV stage, and Proposition 4 the consistency of Step 1, including the residualization, the row assignment and the pruning, under conditions on DirectLiNGAM and FastICA taken from the literature. The proofs are in the Supplementary Material of the paper.
@@ -43,7 +44,8 @@ Under these assumptions the paper shows that $A$ and $\beta$ are identified for 
 
 `casspar.diagnose(Y, X)` fits both estimators and returns
 
-- `kappa`: the acyclicity index, i.e., the share of the squared elements of the ICA estimate that contradict the causal order of DirectLiNGAM. It is close to 0 for a DAG. **The paper adopts CASSPAR-DAG when `kappa < 0.05` and CASSPAR-ICA otherwise**; this rule chose the correct estimator in all 1,200 data sets of the numerical example.
+- `kappa`: the acyclicity index, i.e., the share of the squared elements of the ICA estimate that contradict the causal order of DirectLiNGAM. It is close to 0 for a DAG. **The paper adopts CASSPAR-DAG when `kappa < 0.05` and CASSPAR-ICA otherwise.** `kappa` is NaN when all elements of the ICA estimate are pruned (small `n_locations`, or few samples relative to `n_locations`); acyclicity then cannot be assessed, and `kappa_unpruned` (before pruning, including estimation noise) is only a rough guide. `n_nonzero_ica` is the number of nonzero elements of the ICA estimate.
+- `kappa_ci` (with `n_bootstrap=B`): bootstrap percentile interval of `kappa` (both estimators are refitted on resampled residuals).
 - `indep_dag`, `indep_ica`: the proportion of location pairs whose estimated errors are dependent by the HSIC test at the 5% level (about 0.05 under independence). This test has low power against a wrong acyclicity assumption, so use it to check the independence of the errors rather than to choose the estimator.
 
 Version 0.1 (the first submission of the paper: DirectLiNGAM applied to $Y$ itself, called **CASSPAR-naive** in the revised paper) is reproduced by `CASSPAR(residualize=False)`. It is biased when the covariates are spatially dependent.
@@ -85,7 +87,7 @@ model.rho_, model.coef_             # estimated rho and beta
 model.predict(X_new)                # (I - rho W)^{-1} X beta
 ```
 
-Center (or standardize) Y and X before fitting.
+The model has a common intercept, and non-centered data are handled. If the means differ by location for reasons not explained by the model, center Y and X location by location (`Y - Y.mean(axis=0)`). **Do not scale Y location by location** (e.g. `StandardScaler` on the columns of Y): this changes $\rho W$ into $D^{-1} \rho W D$ and makes $\beta$ location dependent. To scale, divide Y and each covariate by a single standard deviation pooled over the samples and locations, as in the numerical example.
 
 | Major parameter | Default | Description |
 |---|---|---|
@@ -93,6 +95,8 @@ Center (or standardize) Y and X before fitting.
 | `residualize` | True | Partial out the covariates of all locations before Step 1 (`False`: version 0.1) |
 | `ridge_alpha` | 0.0 | Ridge penalty of the partialling-out regression (for small samples) |
 | `n_splits` | None | Number of folds of the sample splitting in Step 2 (`None`: no splitting, $V = 1$) |
+| `row_standardize` | True | Row-standardize the estimate of $\rho W$ to obtain $\widehat W$ |
+| `spectral_norm_normalize` | False | Also divide $\widehat W$ by its largest singular value (version 0.1) |
 | `prune_threshold` | `"auto"` | Threshold of the ICA estimate (`"auto"`: $3 \times 1.4826 \times$ MAD) |
 | `n_lags` | 10 | Maximum power $L$ of $\widehat{W}$ in the instruments |
 | `n_bootstrap` | None | If > 1, $\widehat{W}$ is the median of the Step 1 estimates on bootstrap samples |
@@ -113,7 +117,9 @@ Center (or standardize) Y and X before fitting.
 cd experiments
 python monte_carlo.py --grid revision --n-seeds 200 --n-jobs -1   # P=9,25,49; T=400,1000,2000; both X settings (10,800 runs)
 python monte_carlo.py --grid large_t --n-seeds 200 --n-jobs -1    # P=25, T=6000 (1,200 runs)
-python monte_carlo.py --grid diagnostics --n-jobs -1              # acyclicity index and independence tests (1,200 runs)
+python monte_carlo.py --grid diagnostics --n-seeds 200 --n-jobs -1  # acyclicity index and independence tests (1,200 runs)
+python monte_carlo.py --grid splitting --n-seeds 200 --n-jobs -1    # Step 2 with (V=2) and without (V=1) splitting, P=49 (2,400 runs)
+for g in revision large_t diagnostics splitting; do python aggregate.py results/mc_$g --out data_v2/$g; done
 python make_paper_v2.py        # figures and tables of Section 3 of the paper -> paper_v2/
 python make_supp_S1.py         # Supplementary Fig. S1 -> paper_v2/
 python make_revision_figures.py && python summarize_revision.py   # all metrics -> figures_v2/, data_v2/SUMMARY.md
@@ -121,13 +127,15 @@ python make_revision_figures.py && python summarize_revision.py   # all metrics 
 
 The full grids take many hours. `monte_carlo.py --quick` checks the pipeline in about a minute. Results are appended to `results/mc_<grid>/results.jsonl` run by run, so an interrupted run resumes where it stopped. The aggregated results of the paper (200 seeds) are bundled in `experiments/data_v2/` (summary: [experiments/data_v2/SUMMARY.md](experiments/data_v2/SUMMARY.md)), so the figures can be regenerated without running the simulation.
 
-The simulation runs Step 2 of CASSPAR-DAG and CASSPAR-ICA both with two-fold sample splitting (`n_splits=2`, columns without suffix) and without splitting (columns `*_nosplit`, the same $\widehat W$). The paper reports the `*_nosplit` columns ($V = 1$).
+The grids `revision`, `large_t` and `diagnostics` use Step 2 without sample splitting ($V = 1$). The grid `splitting` runs Step 2 with two-fold splitting (columns without suffix) and without splitting (columns `*_nosplit`, the same $\widehat W$) for Supplementary Table S2.
 
 Main results (medians over 200 seeds):
 
-- With spatially dependent covariates, the relative error of $\widehat{\rho W}$ of CASSPAR-naive is 2–6 (worse than estimating zero), whereas CASSPAR-DAG and CASSPAR-ICA are as accurate as with independent covariates.
-- For the cyclic Type 3 ($P = 25$), only CASSPAR-ICA recovers $W$: its relative error is 1.00, 0.87, 0.54 and 0.11 for $T = 400$, 1,000, 2,000 and 6,000. With $P = 9$, the pruning removes all elements.
-- Sample splitting in Step 2 increased the error of $\widehat\beta$ in most conditions (e.g., 0.006 → 0.408 for Type 2, $P = 49$, $T = 1000$).
+- With spatially dependent covariates, the relative error of $\widehat{\rho W}$ of CASSPAR-naive is 2.2–5.9 (worse than estimating zero), whereas CASSPAR-DAG and CASSPAR-ICA are as accurate as with independent covariates (medians differ by at most 0.03).
+- For the cyclic Type 3 ($P = 25$), only CASSPAR-ICA recovers $W$: its relative error is 1.00, 0.84, 0.50 and 0.10 for $T = 400$, 1,000, 2,000 and 6,000. With $P = 9$, the pruning removes all elements.
+- $\widehat\rho$ of CASSPAR-DAG is 0.69–0.70 for Types 1 and 2 with $T \ge 1000$ (true: 0.7), and that of the appropriate estimator is 0.70 for all types with $T = 6000$.
+- The rule `kappa < 0.05` chose the correct estimator in all 1,200 data sets of the diagnostics grid ($P = 25$, $T \in \{2000, 6000\}$).
+- Sample splitting in Step 2 increased the error of $\widehat\beta$ in most conditions (e.g., 0.006 → 0.378 for Type 2, $P = 49$, $T = 1000$).
 
 | File | Content |
 |---|---|

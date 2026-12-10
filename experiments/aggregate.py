@@ -37,7 +37,8 @@ METRICS = {
     "relerr_rhoW.csv": ("rhoW_relerr", _CASSPAR),
     "rho_hat.csv": ("rho_hat", _CASSPAR + tuple(f"{m}_nosplit" for m in _NEW)),
     "mae_y.csv": ("y_MAE", METHODS),
-    "diagnostics.csv": ("", ("kappa", "indep_dag", "indep_ica", "indep_holm_dag", "indep_holm_ica")),
+    "diagnostics.csv": ("", ("kappa", "kappa_unpruned", "n_nonzero_ica", "kappa_undefined", "dag_chosen",
+                             "indep_dag", "indep_ica", "indep_holm_dag", "indep_holm_ica")),
 }
 
 
@@ -76,6 +77,9 @@ def aggregate_results(results_dir, out_dir=None):
     out = Path(out_dir or results_dir)
     out.mkdir(parents=True, exist_ok=True)
     df = load_results(results_dir)
+    if "kappa" in df:  # decision rule of the paper: CASSPAR-DAG if kappa < 0.05 (undefined if kappa is NaN)
+        df = df.assign(kappa_undefined=df["kappa"].isna().astype(float),
+                       dag_chosen=np.where(df["kappa"].isna(), np.nan, (df["kappa"] < 0.05).astype(float)))
     for fname, (prefix, methods) in METRICS.items():
         table = aggregate(df, prefix, methods)
         if len(table):

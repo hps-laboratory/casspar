@@ -2,11 +2,12 @@
 
 Usage::
 
-    python experiments/make_paper_v2.py      # after the revision / large_t / diagnostics grids
+    python experiments/make_paper_v2.py      # after the revision / large_t / diagnostics / splitting grids
 
 Writes PDF figures and ``.tex`` table bodies to ``experiments/paper_v2``. Step 2 of
-CASSPAR-DAG / CASSPAR-ICA is reported *without* sample splitting (the ``_nosplit``
-columns), which is the default of the revised paper.
+CASSPAR-DAG / CASSPAR-ICA is reported *without* sample splitting (V = 1), the
+default of the paper; the splitting grid compares it with V = 2 (Supplementary
+Table S2).
 """
 
 import warnings
@@ -63,11 +64,11 @@ def figures():
     beta = beta.assign(method=beta["method"].str.replace("_nosplit", "", regex=False))
     for xs, name in X_NAME.items():
         fig = plotting.plot_mae(_relabel(relerr[relerr["x_spatial"] == xs]), methods=PAPER, sharey="col")
-        _style(fig, r"Relative error of $\rho\boldsymbol{W}$").savefig(OUT / f"relerr_{name}.pdf", bbox_inches="tight")
+        _style(fig, r"$\mathrm{RE}_{\widehat{\boldsymbol{A}}}$").savefig(OUT / f"relerr_{name}.pdf", bbox_inches="tight")
         plt.close(fig)
         fig = plotting.plot_mae(_relabel(beta[beta["x_spatial"] == xs]), methods=["LR", "LiNGAM"] + PAPER, sharey="col",
                                 band=None)
-        _style(fig, r"MAE of $\boldsymbol{\beta}$", log=True).savefig(OUT / f"beta_{name}.pdf", bbox_inches="tight")
+        _style(fig, r"MAE of $\widehat{\boldsymbol{\beta}}$", log=True).savefig(OUT / f"beta_{name}.pdf", bbox_inches="tight")
         plt.close(fig)
     # single runs (P = 49, T = 2000, covariates independent over locations)
     runs = {w: run_one(W_type=w, P=49, T=2000, seed=None, return_arrays=True) for w in W_TYPES}
@@ -89,27 +90,31 @@ def tables():
     d = pd.read_csv(DATA / "diagnostics" / "diagnostics.csv").set_index(["type", "T", "method"])
     lines = []
     for (tp, T) in sorted({(a, b) for a, b, _ in d.index}):
-        k = d.loc[(tp, T, "kappa")]
-        lines.append(f"{tp} & {T:,}".replace(",", "{,}") + f" & {_fmt(k['median'])} [{_fmt(k['q25'])}, {_fmt(k['q75'])}] & "
+        k = d.loc[(tp, T, "kappa")] if (tp, T, "kappa") in d.index else None
+        und = 100 * d.loc[(tp, T, "kappa_undefined"), "mean"]
+        dag = 100 * d.loc[(tp, T, "dag_chosen"), "mean"] if (tp, T, "dag_chosen") in d.index else float("nan")
+        kap = f"{_fmt(k['median'])} [{_fmt(k['q25'])}, {_fmt(k['q75'])}]" if (tp, T, "kappa") in d.index else "--"
+        lines.append(f"{tp} & {T:,}".replace(",", "{,}") + f" & {kap} & {und:.1f} & {dag:.1f} & "
                      f"{100 * d.loc[(tp, T, 'indep_dag'), 'median']:.1f} & "
                      f"{100 * d.loc[(tp, T, 'indep_ica'), 'median']:.1f} \\\\")
     (OUT / "tab_diagnostics.tex").write_text("\n".join(lines) + "\n")
-    # sample splitting (P = 49)
-    b = pd.read_csv(DATA / "revision" / "mae_beta.csv")
-    r = pd.read_csv(DATA / "revision" / "rho_hat.csv")
+    # sample splitting (P = 49, grid "splitting": no suffix = V = 2, _nosplit = V = 1)
     lines = []
-    for xs in (0.0, 1.5):
-        for tp in ("Type 1", "Type 2", "Type 3"):
-            for T in (1000, 2000):
-                def g(df, m):
-                    q = df[(df.x_spatial == xs) & (df.P == 49) & (df.type == tp) & (df["T"] == T) & (df.method == m)]
-                    return float(q["median"].iloc[0])
-                cells = [tp if T == 1000 else "", f"{T:,}".replace(",", "{,}")]
-                for m in ("CASSPAR-DAG", "CASSPAR-ICA"):
-                    cells += [_fmt(g(b, m + "_nosplit")), _fmt(g(b, m)), _fmt(g(r, m + "_nosplit"), 2), _fmt(g(r, m), 2)]
-                lines.append(" & ".join(cells) + " \\\\")
-        lines.append("\\hline")
-    (OUT / "tab_splitting.tex").write_text("\n".join(lines[:-1]) + "\n")
+    if (DATA / "splitting" / "mae_beta.csv").exists():
+        b = pd.read_csv(DATA / "splitting" / "mae_beta.csv")
+        r = pd.read_csv(DATA / "splitting" / "rho_hat.csv")
+        for xs in (0.0, 1.5):
+            for tp in ("Type 1", "Type 2", "Type 3"):
+                for T in (1000, 2000):
+                    def g(df, m):
+                        q = df[(df.x_spatial == xs) & (df.P == 49) & (df.type == tp) & (df["T"] == T) & (df.method == m)]
+                        return float(q["median"].iloc[0])
+                    cells = [tp if T == 1000 else "", f"{T:,}".replace(",", "{,}")]
+                    for m in ("CASSPAR-DAG", "CASSPAR-ICA"):
+                        cells += [_fmt(g(b, m + "_nosplit")), _fmt(g(b, m)), _fmt(g(r, m + "_nosplit"), 2), _fmt(g(r, m), 2)]
+                    lines.append(" & ".join(cells) + " \\\\")
+            lines.append("\\hline")
+        (OUT / "tab_splitting.tex").write_text("\n".join(lines[:-1]) + "\n")
     # large sample size (P = 25, T = 6000)
     a = pd.read_csv(DATA / "large_t" / "relerr_A.csv")
     bl = pd.read_csv(DATA / "large_t" / "mae_beta.csv")

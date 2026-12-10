@@ -2,6 +2,13 @@
 
 ## 0.2.0 (revision of the paper)
 
+### Corrections after an external review
+- `spectral_norm_normalize` now defaults to False: W is nonnegative and row-standardized as in the paper, and `rho_` is the common row sum of `rho W`. Dividing by the largest singular value made `rho_` depend on the noise of the estimated W (upward bias). The true W of the simulation is now row-standardized only, and all grids were rerun.
+- 2SLS rewritten with an SVD-based least-squares solver and a constant column in the instruments: the previous version projected onto a rank-deficient QR basis, dropped the constant from the first stage (biased intercept and rho for non-centered data) and could fail with `LinAlgError`.
+- `acyclicity_index` returns NaN (not 0) for a zero matrix, so that a fully pruned ICA estimate is no longer classified as a DAG. `diagnose` also returns `kappa_unpruned`, `n_nonzero_ica` and, with `n_bootstrap`, a bootstrap interval `kappa_ci`.
+- Error message of the residualization corrected (`n_samples > n_locations * n_covariates + 1`); guard against a degenerate ICA unmixing matrix.
+- Experiments: sample splitting is compared in a separate grid (`splitting`); the other grids use V = 1.
+
 ### Method
 - Step 1 partials out the covariates of all locations through the reduced form of the SAR model (`residualize=True`, default). The residual `r = (I - rho W)^{-1} e` satisfies `r = rho W r + e` whatever the spatial dependence of X, so that the assumptions of LiNGAM hold. Version 0.1 applied DirectLiNGAM to Y itself, which is biased when X is spatially dependent.
 - New estimator `method="ica"` (CASSPAR-ICA) for symmetric or cyclic W: FastICA, row permutation by linear assignment (justified by the strict diagonal dominance of `I - rho W`), unit-diagonal scaling and MAD-based pruning (`prune_threshold`).

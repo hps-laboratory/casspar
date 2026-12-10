@@ -137,7 +137,7 @@ def spectral_norm_normalize(W, eps=1e-12):
 
 
 def make_W(cfg: SimulationConfig):
-    """True spatial weight matrix W (row-standardized, largest singular value 1)."""
+    """True spatial weight matrix W (nonnegative, row-standardized; zero rows for sources)."""
     n = cfg.grid_size
     # The edge weight cancels out in the row-standardization, so its value does not matter.
     if cfg.W_type == "point":
@@ -148,7 +148,7 @@ def make_W(cfg: SimulationConfig):
         W = _W_queen(n)
     else:
         raise ValueError(f"Unknown W_type: {cfg.W_type}")
-    return spectral_norm_normalize(row_standardize(W))
+    return row_standardize(W)
 
 
 # --------------------------------------------------------------------------

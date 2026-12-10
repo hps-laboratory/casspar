@@ -4,12 +4,16 @@ Methods:
 
 * ``LR``: linear regression of y on X (pooled over locations).
 * ``LiNGAM``: DirectLiNGAM on [X, y] (pooled over locations).
-* ``CASSPAR-v0.1``: version 0.1 (DirectLiNGAM on Y itself, 2SLS without sample splitting).
-* ``CASSPAR-DAG``: covariates partialled out, DirectLiNGAM, sample-split 2SLS.
-* ``CASSPAR-ICA``: covariates partialled out, ICA (no acyclicity), sample-split 2SLS.
+* ``CASSPAR-v0.1``: Step 1 of version 0.1 (DirectLiNGAM on Y itself), called
+  CASSPAR-naive in the paper; 2SLS without sample splitting.
+* ``CASSPAR-DAG``: covariates partialled out, DirectLiNGAM, 2SLS.
+* ``CASSPAR-ICA``: covariates partialled out, ICA (no acyclicity), 2SLS.
 
-For CASSPAR-DAG / CASSPAR-ICA, beta and rho of the 2SLS *without* sample
-splitting (same W) are also reported (``..._nosplit``).
+All CASSPAR variants row-standardize the estimated W (no division by the
+largest singular value). With ``n_splits >= 2``, Step 2 of CASSPAR-DAG /
+CASSPAR-ICA uses sample splitting, and beta and rho of the 2SLS *without*
+splitting (same W) are reported as ``..._nosplit``. With ``n_splits=None``
+(default), the ``..._nosplit`` keys repeat the results without splitting.
 
 Procedure:
 
@@ -44,7 +48,7 @@ CASSPAR_VARIANTS = {
 
 
 def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
-            n_lags=10, x_spatial=0.0, n_splits=2, diagnostics=False, return_arrays=False):
+            n_lags=10, x_spatial=0.0, n_splits=None, diagnostics=False, return_arrays=False):
     """Run one condition with one seed.
 
     Parameters
@@ -66,9 +70,9 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
         Bandwidth of the spatial smoothing of X (0: independent over locations).
     n_splits : int
         Number of folds of the sample splitting of CASSPAR-DAG / CASSPAR-ICA.
-        The default (2) reproduces the stored results. With ``n_splits >= 2``,
-        the 2SLS without splitting (``V = 1``, the default of the paper and of
-        ``casspar.CASSPAR``) is also run with the same W and reported in the
+        ``None`` (default): no splitting (``V = 1``, the default of the paper
+        and of ``casspar.CASSPAR``). With ``n_splits >= 2``, the 2SLS without
+        splitting is also run with the same W and reported in the
         ``*_nosplit`` keys.
     diagnostics : bool
         If True, also compute the acyclicity index and the independence tests.
@@ -142,17 +146,21 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
             coef, rho_ns, _ = _two_stage_least_squares(Y_train, X_train, W_hat, n_lags=n_lags)
             result[f"rho_hat_{m}_nosplit"] = rho_ns
             result[f"beta_MAE_{m}_nosplit"] = float(mean_absolute_error(beta, to_original_scale(coef)))
+        elif m != "CASSPAR-v0.1":
+            result[f"rho_hat_{m}_nosplit"] = model.rho_
         arrays[m] = W_hat
 
     # 5. evaluate
     for m in beta_hat:
         result[f"beta_MAE_{m}"] = float(mean_absolute_error(beta, beta_hat[m]))
         result[f"y_MAE_{m}"] = float(mean_absolute_error(Y_test.ravel(), Y_pred[m].ravel()))
+        if m in ("CASSPAR-DAG", "CASSPAR-ICA") and f"beta_MAE_{m}_nosplit" not in result:
+            result[f"beta_MAE_{m}_nosplit"] = result[f"beta_MAE_{m}"]
 
     if diagnostics:
         try:
             d = diagnose(Y_train, X_train, random_state=est_seed)
-            result.update({k: float(v) for k, v in d.items() if np.isscalar(v)})
+            result.update({k: float(v) for k, v in d.items() if np.isscalar(v) and not isinstance(v, str)})
         except ValueError as exc:
             result["error_diagnostics"] = str(exc)
 

@@ -42,8 +42,8 @@ class CASSPAR:
          unmixing matrix are fixed by the diagonal dominance of
          :math:`I - \\rho W` (W may be symmetric or cyclic).
 
-       The estimate is then optionally row-standardized and divided by its
-       largest singular value.
+       :math:`\\hat W` is obtained by row-standardizing the estimate of
+       :math:`\\rho W` (rows estimated as zero are kept as zero).
     2. **Step 2**: :math:`\\rho`, :math:`\\beta` and :math:`\\alpha` are
        estimated by two-stage least squares (2SLS) with the instruments
        :math:`[X, \\tilde{W}X, \\dots, \\tilde{W}^L X]`. By default
@@ -59,14 +59,18 @@ class CASSPAR:
     ``method="ica"``: the paper adopts ``"dag"`` when the acyclicity index
     ``kappa`` is below 0.05 and ``"ica"`` otherwise.
 
-    ``CASSPAR(residualize=False, n_splits=None)`` reproduces version 0.1
-    (DirectLiNGAM applied to Y itself, 2SLS without sample splitting).
+    ``CASSPAR(residualize=False, spectral_norm_normalize=True)`` reproduces
+    Step 1 of version 0.1 (DirectLiNGAM applied to Y itself).
 
     Notes
     -----
-    Center (or standardize) Y and X before fitting. The instruments
-    are centered in the first stage of 2SLS, so with non-centered data the
-    intercept absorbs the mean of the spatial lag and ``intercept_`` is biased.
+    The model has a common intercept, and the 2SLS handles non-centered data.
+    Center Y and X location by location (``Y - Y.mean(axis=0)``) if their means
+    differ by location for reasons not explained by the model. Do not scale Y
+    location by location (e.g. ``StandardScaler`` on the columns of Y): this
+    changes ``rho W`` into ``D^{-1} rho W D`` and makes beta location dependent.
+    To scale, divide Y (and each covariate) by a single scalar pooled over the
+    locations.
     """
 
     def __init__(
@@ -78,7 +82,7 @@ class CASSPAR:
         n_splits=None,
         prune_threshold="auto",
         row_standardize=True,
-        spectral_norm_normalize=True,
+        spectral_norm_normalize=False,
         n_bootstrap=None,
         n_jobs=None,
         random_state=None,
@@ -112,8 +116,11 @@ class CASSPAR:
             the off-diagonal elements, which assumes that ``W`` is sparse.
         row_standardize : bool, optional (default=True)
             Whether to row-standardize the W estimated in Step 1.
-        spectral_norm_normalize : bool, optional (default=True)
-            Whether to divide the W estimated in Step 1 by its largest singular value.
+        spectral_norm_normalize : bool, optional (default=False)
+            Whether to divide the W estimated in Step 1 by its largest singular
+            value after the row-standardization. With the default (False), W is
+            nonnegative and row-standardized as in the paper, so that ``rho_`` is
+            the common row sum of ``rho W`` (version 0.1 used True).
         n_bootstrap : int, optional (default=None)
             Number of bootstrap samples used to estimate W in Step 1.
             If ``None`` or ``<= 1``, DirectLiNGAM is fitted once to all samples.
@@ -368,14 +375,14 @@ def _spectral_norm_normalize(W, eps=1e-12):
     return W / (smax + eps)
 
 
-def _two_stage_least_squares(Y, X, W, n_lags=10, standardize=True, folds=None):
+def _two_stage_least_squares(Y, X, W, n_lags=10, folds=None, tol=1e-12):
     """Estimate beta, rho and alpha of the SAR model by 2SLS.
 
-    The spatial lag ``S = W y`` is projected onto the instruments
-    ``[X, WX, ..., W^L X]`` (first stage). beta is obtained by regressing
-    y on X after partialling out the projected lag (Frisch-Waugh-Lovell),
-    and rho is the coefficient of the projected lag in the regression of
-    y on ``[S_hat, X]`` (second stage).
+    First stage: the spatial lag ``S = W y`` is projected onto the column
+    space of the instruments ``Z = [1, X, WX, ..., W^L X]`` by least squares.
+    The projection is computed with an SVD-based least-squares solver, so it
+    is well defined when Z is rank deficient (e.g. ``W^l = O`` for large l
+    when W is a DAG). Second stage: y is regressed on ``[S_hat, 1, X]``.
 
     Parameters
     ----------
@@ -388,8 +395,10 @@ def _two_stage_least_squares(Y, X, W, n_lags=10, standardize=True, folds=None):
         Maximum power of W in the instruments.
     folds : list of array-like of int, optional
         Sample indices of each fold (a partition of the samples).
-    standardize : bool
-        Whether to standardize the columns of the instruments in the first stage.
+    tol : float
+        If the squared norm of the projected lag is at most ``tol`` times
+        that of y (W estimated as zero), rho is set to 0 and beta and alpha
+        are estimated by least squares.
 
     Returns
     -------
@@ -410,49 +419,27 @@ def _two_stage_least_squares(Y, X, W, n_lags=10, standardize=True, folds=None):
         for lag in range(n_lags):
             WX = np.einsum("ij,tjk->tik", W_f, WX)
             lags[idx, :, lag * K:(lag + 1) * K] = WX
-    S = S.reshape(-1, 1)
-    y = Y.reshape(-1, 1)
-    X_stack = X.reshape(T * N, K)
-    X_stack = np.column_stack([np.ones((T * N, 1)), X_stack])
+    S = S.reshape(-1)
+    y = Y.reshape(-1)
+    X_stack = np.column_stack([np.ones(T * N), X.reshape(T * N, K)])
 
-    # instruments Z = [X, WX, W^2 X, ...]
+    # instruments Z = [1, X, WX, W^2 X, ...]; non-constant columns are scaled for conditioning
     Z = np.column_stack([X_stack, lags.reshape(T * N, -1)])
+    scale = Z.std(axis=0)
+    keep = np.r_[True, scale[1:] > 0]  # the constant, and the columns that are not identically zero
+    Z = Z[:, keep] / np.r_[1.0, scale[1:][keep[1:]]]
 
-    if standardize:
-        Zn = (Z - Z.mean(axis=0, keepdims=True)) / (Z.std(axis=0, keepdims=True) + 1e-12)
-        Xn = (X_stack - X_stack.mean(0, keepdims=True)) / (X_stack.std(0, keepdims=True) + 1e-12)
-    else:
-        Zn, Xn = Z, X_stack
+    # first stage
+    S_hat = Z @ np.linalg.lstsq(Z, S, rcond=None)[0]
 
-    # first stage: project S onto the column space of [Z, X]
-    Q, _ = np.linalg.qr(np.column_stack([Zn, Xn]), mode="reduced")
-    S_hat = Q @ (Q.T @ S)
-
-    # partial out S_hat from y and X
-    ss = float((S_hat.T @ S_hat).item())
-    g_y = float((S_hat.T @ y).item() / ss) if ss > 0 else 0.0
-    y_perp = y - S_hat * g_y
-    X_perp = []
-    for j in range(X_stack.shape[1]):
-        xj = X_stack[:, [j]]
-        g_x = float((S_hat.T @ xj).item() / ss) if ss > 0 else 0.0
-        X_perp.append(xj - S_hat * g_x)
-    X_perp = np.hstack(X_perp)
-
-    # second stage: beta (and alpha) from the partialled regression
-    Q_perp, R_perp = np.linalg.qr(X_perp, mode="reduced")
-    coef = np.linalg.solve(R_perp, Q_perp.T @ y_perp).ravel()
-
-    # second stage: rho from the regression of y on [S_hat, X]
-    if ss > 0:
-        Q_sx, R_sx = np.linalg.qr(np.column_stack([S_hat, X_stack]), mode="reduced")
-        theta = np.linalg.lstsq(R_sx, Q_sx.T @ y, rcond=None)[0]
-        rho = float(theta[0].item())
-    else:  # W is zero (no spatial dependence was detected): the model reduces to a regression on X
-        rho = 0.0
-
-    intercept = float(coef[0])
-    return coef[-K:], rho, intercept
+    # second stage
+    if S_hat @ S_hat > tol * (y @ y):
+        theta = np.linalg.lstsq(np.column_stack([S_hat, X_stack]), y, rcond=None)[0]
+        rho, alpha, coef = float(theta[0]), float(theta[1]), theta[2:]
+    else:  # W is zero (no spatial dependence was detected): a regression on X
+        theta = np.linalg.lstsq(X_stack, y, rcond=None)[0]
+        rho, alpha, coef = 0.0, float(theta[0]), theta[1:]
+    return coef, rho, alpha
 
 
 def _residualize(Y, X, ridge_alpha=0.0):
@@ -474,8 +461,8 @@ def _residualize(Y, X, ridge_alpha=0.0):
     else:
         if n_samples <= n_regressors + 1:
             raise ValueError(
-                f"residualize=True needs n_samples > n_locations * n_covariates "
-                f"({n_samples} <= {n_regressors}). Use more samples, ridge_alpha > 0, "
+                f"residualize=True needs n_samples > n_locations * n_covariates + 1 "
+                f"({n_samples} <= {n_regressors + 1}). Use more samples, ridge_alpha > 0, "
                 f"or fewer splits."
             )
         coef = np.linalg.lstsq(Xi, Yc, rcond=None)[0]
@@ -499,12 +486,20 @@ def _ica_adjacency(R, prune_threshold="auto", random_state=None, max_iter=5000, 
     rows, cols = linear_sum_assignment(-np.log(np.abs(U) + 1e-300))
     B = np.zeros_like(U)
     B[cols] = U[rows]
-    B = B / np.diag(B)[:, np.newaxis]
+    d = np.diag(B)
+    if np.any(np.abs(d) < 1e-12):
+        raise ValueError("ICA returned a degenerate unmixing matrix (zero diagonal after the assignment).")
+    B = B / d[:, np.newaxis]
     A = np.eye(n_locations) - B
     np.fill_diagonal(A, 0.0)
+    return _prune(A, prune_threshold)
 
+
+def _prune(A, prune_threshold="auto"):
+    """Set the elements of A below the threshold to zero ("auto": 3 x 1.4826 x MAD of the off-diagonal elements)."""
+    A = np.array(A, dtype=float)
     if prune_threshold == "auto":
-        off = A[~np.eye(n_locations, dtype=bool)]
+        off = A[~np.eye(A.shape[0], dtype=bool)]
         mad = np.median(np.abs(off - np.median(off)))
         prune_threshold = 3.0 * 1.4826 * mad
     if prune_threshold:
@@ -516,13 +511,15 @@ def acyclicity_index(adjacency_matrix, causal_order):
     """Share of the squared weights of ``adjacency_matrix`` that contradict ``causal_order``.
 
     0 if the matrix is a DAG compatible with the order; large if the
-    dependence is symmetric or cyclic.
+    dependence is symmetric or cyclic. NaN if the matrix is zero (e.g. all
+    elements of the ICA estimate were pruned), for which acyclicity cannot be
+    assessed.
     """
     A = np.asarray(adjacency_matrix, dtype=float)
     order = np.asarray(causal_order)
     A_perm = A[np.ix_(order, order)]
     total = float((A_perm ** 2).sum())
-    return float((np.triu(A_perm, 1) ** 2).sum() / total) if total > 0 else 0.0
+    return float((np.triu(A_perm, 1) ** 2).sum() / total) if total > 0 else float("nan")
 
 
 def _independence_rejection(E, alpha=0.05, max_samples=500, random_state=None):
@@ -547,31 +544,56 @@ def _independence_rejection(E, alpha=0.05, max_samples=500, random_state=None):
 
 
 def diagnose(Y, X, residualize=True, ridge_alpha=0.0, prune_threshold="auto",
-             alpha=0.05, max_samples=500, random_state=None):
+             alpha=0.05, max_samples=500, n_bootstrap=None, random_state=None):
     """Diagnostics for the acyclicity and the independence assumptions.
 
     Step 1 is run with both estimators. The acyclicity index is computed from
     the ICA estimate and the causal order of DirectLiNGAM, and the
     independence of the estimated errors ``(I - A_hat) r`` is tested for both.
 
+    Rule of the paper: use ``method="dag"`` if ``kappa < 0.05`` and
+    ``method="ica"`` otherwise. If ``kappa`` is NaN, all elements of the ICA
+    estimate were pruned and acyclicity cannot be assessed from it; then
+    ``kappa_unpruned`` (computed before pruning, which includes estimation
+    noise) is a rough guide only, and more samples are needed.
+
+    Parameters
+    ----------
+    n_bootstrap : int, optional
+        If > 1, ``kappa`` is recomputed on this many bootstrap resamples of
+        the residuals (both estimators are refitted), and the 2.5% and 97.5%
+        percentiles are returned as ``kappa_ci``.
+
     Returns
     -------
     result : dict
-        ``kappa``: acyclicity index (close to 0 for a DAG).
+        ``kappa``: acyclicity index (close to 0 for a DAG; NaN if the ICA
+        estimate is zero).
+        ``kappa_unpruned``: the same for the ICA estimate before pruning.
+        ``n_nonzero_ica``: number of nonzero elements of the ICA estimate.
         ``indep_dag``, ``indep_ica``: proportion of location pairs whose
         estimated errors are dependent at level ``alpha`` (about ``alpha``
         if the assumptions of the estimator hold).
         ``indep_holm_dag``, ``indep_holm_ica``: the same after the Holm correction.
+        ``kappa_ci`` (with ``n_bootstrap``): bootstrap percentile interval of ``kappa``.
         ``adjacency_dag``, ``adjacency_ica``, ``causal_order``.
     """
     Y = check_array(Y)
     X = check_array(X, allow_nd=True)
     R = _residualize(Y, X, ridge_alpha) if residualize else Y - Y.mean(axis=0, keepdims=True)
-    dag = FastDirectLiNGAM(random_state=random_state).fit(R)
+
+    def _kappas(R_, seed):
+        dag_ = FastDirectLiNGAM(random_state=seed).fit(R_)
+        A_raw = _ica_adjacency(R_, prune_threshold=None, random_state=seed)
+        A_ica_ = _prune(A_raw, prune_threshold)
+        return dag_, A_ica_, (acyclicity_index(A_ica_, dag_.causal_order_),
+                              acyclicity_index(A_raw, dag_.causal_order_))
+
+    dag, A_ica, (kappa, kappa_unpruned) = _kappas(R, random_state)
     A_dag = dag.adjacency_matrix_
-    A_ica = _ica_adjacency(R, prune_threshold=prune_threshold, random_state=random_state)
     eye = np.eye(R.shape[1])
-    result = {"kappa": acyclicity_index(A_ica, dag.causal_order_),
+    result = {"kappa": kappa, "kappa_unpruned": kappa_unpruned,
+              "n_nonzero_ica": int(np.count_nonzero(A_ica)),
               "adjacency_dag": A_dag, "adjacency_ica": A_ica,
               "causal_order": dag.causal_order_}
     for name, A in (("dag", A_dag), ("ica", A_ica)):
@@ -579,4 +601,14 @@ def diagnose(Y, X, residualize=True, ridge_alpha=0.0, prune_threshold="auto",
             R @ (eye - A).T, alpha=alpha, max_samples=max_samples, random_state=random_state)
         result[f"indep_{name}"] = rate
         result[f"indep_holm_{name}"] = rate_holm
+    if n_bootstrap is not None and n_bootstrap > 1:
+        rng = np.random.RandomState(random_state)
+        boot = []
+        for _ in range(n_bootstrap):
+            idx = rng.randint(0, R.shape[0], size=R.shape[0])
+            boot.append(_kappas(R[idx], rng.randint(np.iinfo(np.int32).max))[2][0])
+        boot = np.asarray(boot)
+        result["kappa_bootstrap"] = boot
+        result["kappa_ci"] = tuple(np.nanpercentile(boot, [2.5, 97.5])) if np.isfinite(boot).any() \
+            else (float("nan"), float("nan"))
     return result

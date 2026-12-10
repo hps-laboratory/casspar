@@ -43,23 +43,27 @@ REVISION_GRID = dict(W_type=list(W_TYPES), P=[9, 25, 49], T=[400, 1000, 2000],
 LARGE_T_GRID = dict(W_type=list(W_TYPES), P=[25], T=[6000], seed=list(range(10)), x_spatial=[0.0, 1.5])
 DIAGNOSTICS_GRID = dict(W_type=list(W_TYPES), P=[25], T=[2000, 6000], seed=list(range(10)),
                         x_spatial=[1.5], diagnostics=[True])
+# Step 2 with sample splitting (V = 2) vs without (V = 1), P = 49 (Supplementary Table S2)
+SPLITTING_GRID = dict(W_type=list(W_TYPES), P=[49], T=[1000, 2000], seed=list(range(10)),
+                      x_spatial=[0.0, 1.5], n_splits=[2])
 GRIDS = dict(paper=PAPER_GRID, quick=QUICK_GRID, revision=REVISION_GRID, large_t=LARGE_T_GRID,
-             diagnostics=DIAGNOSTICS_GRID)
+             diagnostics=DIAGNOSTICS_GRID, splitting=SPLITTING_GRID)
 
 DEFAULT_OUT = Path(__file__).resolve().parent / "results" / "mc"
 
 
-def _run_id(W_type, P, T, seed, x_spatial=0.0, diagnostics=False):
-    return f"{W_type}_P{P}_T{T}_seed{seed}_xs{x_spatial}" + ("_diag" if diagnostics else "")
+def _run_id(W_type, P, T, seed, x_spatial=0.0, diagnostics=False, n_splits=None):
+    return (f"{W_type}_P{P}_T{T}_seed{seed}_xs{x_spatial}" + ("_diag" if diagnostics else "")
+            + (f"_V{n_splits}" if n_splits else ""))
 
 
-def _job(W_type, P, T, seed, x_spatial=0.0, diagnostics=False):
+def _job(W_type, P, T, seed, x_spatial=0.0, diagnostics=False, n_splits=None):
     t0 = time.time()
-    row = {"run_id": _run_id(W_type, P, T, seed, x_spatial, diagnostics), "W_type": W_type, "P": P,
-           "T": T, "seed": seed, "x_spatial": x_spatial}
+    row = {"run_id": _run_id(W_type, P, T, seed, x_spatial, diagnostics, n_splits), "W_type": W_type, "P": P,
+           "T": T, "seed": seed, "x_spatial": x_spatial, "n_splits": n_splits}
     try:
         row.update(run_one(W_type=W_type, P=P, T=T, seed=seed, x_spatial=x_spatial,
-                           diagnostics=diagnostics))
+                           diagnostics=diagnostics, n_splits=n_splits))
         row["status"] = "ok"
     except Exception as exc:  # keep the other runs going
         row.update(status="error", error=f"{type(exc).__name__}: {exc}",
@@ -91,8 +95,9 @@ def run_monte_carlo(grid, out_dir=DEFAULT_OUT, n_jobs=1):
             done = {json.loads(line)["run_id"] for line in f if line.strip()}
 
     jobs = [c for c in product(grid["seed"], grid["P"], grid["T"], grid["W_type"],
-                               grid.get("x_spatial", [0.0]), grid.get("diagnostics", [False]))]
-    jobs = [(w, p, t, s, x, d) for s, p, t, w, x, d in jobs]  # seed by seed, so partial results are balanced
+                               grid.get("x_spatial", [0.0]), grid.get("diagnostics", [False]),
+                               grid.get("n_splits", [None]))]
+    jobs = [(w, p, t, s, x, d, v) for s, p, t, w, x, d, v in jobs]  # seed by seed, so partial results are balanced
     jobs = [c for c in jobs if _run_id(*c) not in done]
     print(f"{len(jobs)} runs to do ({len(done)} already done) -> {path}")
 
