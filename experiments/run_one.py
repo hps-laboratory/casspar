@@ -39,7 +39,7 @@ try:
 except ImportError:
     import simulation as sim
 
-METHODS = ("LR", "LiNGAM", "CASSPAR-v0.1", "CASSPAR-DAG", "CASSPAR-ICA", "CASSPAR-ICA-local")
+METHODS = ("LR", "LiNGAM", "CASSPAR-v0.1", "CASSPAR-DAG", "CASSPAR-ICA", "CASSPAR-ICA-local", "CASSPAR-ICA-cv")
 CASSPAR_VARIANTS = {
     "CASSPAR-v0.1": dict(residualize=False, n_splits=None),
     "CASSPAR-DAG": dict(method="dag"),
@@ -47,7 +47,10 @@ CASSPAR_VARIANTS = {
     # locality constraint: rho W may be nonzero only between locations within LOCAL_RADIUS grid
     # units (the true neighbors are within sqrt(2)); only run when requested with ``only``
     "CASSPAR-ICA-local": dict(method="ica"),
+    # locality radius chosen by 3-fold cross-validation (candidate_mask="auto")
+    "CASSPAR-ICA-cv": dict(method="ica", candidate_mask="auto"),
 }
+ON_REQUEST = ("CASSPAR-ICA-local", "CASSPAR-ICA-cv")  # run only when requested with ``only``
 LOCAL_RADIUS = 2.0
 
 
@@ -131,12 +134,13 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
     result = {"W_type": W_type, "P": P, "T": T, "seed": seed, "x_spatial": x_spatial}
     arrays = {}
     for m, kwargs in CASSPAR_VARIANTS.items():
-        if (only is not None and m not in only) or (only is None and m == "CASSPAR-ICA-local"):
+        if (only is not None and m not in only) or (only is None and m in ON_REQUEST):
             continue
-        if m == "CASSPAR-ICA-local":
+        if m in ON_REQUEST:
             n_grid = int(round(np.sqrt(P)))
             coords = np.array([(i, j) for i in range(n_grid) for j in range(n_grid)], dtype=float)
-            kwargs = dict(kwargs, candidate_mask=neighbor_mask(coords, LOCAL_RADIUS))
+            kwargs = dict(kwargs, candidate_mask=neighbor_mask(coords, LOCAL_RADIUS)) if m == "CASSPAR-ICA-local" \
+                else dict(kwargs, coords=coords)
         if "n_splits" not in kwargs:
             kwargs = dict(kwargs, n_splits=n_splits)
         try:
@@ -160,12 +164,14 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
         elif m != "CASSPAR-v0.1":
             result[f"rho_hat_{m}_nosplit"] = model.rho_
         arrays[m] = W_hat
+        if m == "CASSPAR-ICA-cv":
+            result[f"radius_{m}"] = model.locality_radius_
 
     # 5. evaluate
     for m in beta_hat:
         result[f"beta_MAE_{m}"] = float(mean_absolute_error(beta, beta_hat[m]))
         result[f"y_MAE_{m}"] = float(mean_absolute_error(Y_test.ravel(), Y_pred[m].ravel()))
-        if m in ("CASSPAR-DAG", "CASSPAR-ICA", "CASSPAR-ICA-local") and f"beta_MAE_{m}_nosplit" not in result:
+        if m in ("CASSPAR-DAG", "CASSPAR-ICA") + ON_REQUEST and f"beta_MAE_{m}_nosplit" not in result:
             result[f"beta_MAE_{m}_nosplit"] = result[f"beta_MAE_{m}"]
 
     if diagnostics:

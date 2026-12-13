@@ -25,7 +25,7 @@ where $\xi$ stacks the covariates of all locations. $\Pi$ is estimated by least 
 
 - `method="dag"` (**CASSPAR-DAG**): [DirectLiNGAM](https://github.com/cdt15/lingam), which assumes that $W$ is a directed acyclic graph (DAG), or
 - `method="ica"` (**CASSPAR-ICA**): FastICA (log-cosh contrast). The permutation of the rows of the unmixing matrix is fixed by the linear assignment that maximizes $\sum_i \log|u_{\pi(i) i}|$, and the scaling by the unit diagonal of $I - A$. $W$ may be symmetric or cyclic. The support of the estimate is then selected by BIC along a threshold path, each candidate support being refitted by quasi-maximum likelihood of the ICA model under $|a_{ij}| \le 1$ (`prune_threshold="bic"`); a support whose fit reaches this bound is not selected; this does not assume that $W$ is sparse. If more than 10% of the rows of the ICA estimate contain an element with $|a_{ij}| \ge 1$ (impossible under the diagonal dominance below), ICA is regarded as having failed (too few samples) and the estimate is set to zero with a warning.
-- **Locality constraint** (`candidate_mask`, CASSPAR-ICA only): if $\rho W$ can be nonzero only between nearby locations, give the candidate pairs (e.g. `neighbor_mask(coords, radius)`). Then $\rho W$ is estimated by quasi-maximum likelihood restricted to the candidates, started from zero and from the ICA estimate, and the support is selected within the candidates. The ICA estimate is only a starting value, so the method also works when the unconstrained ICA fails. The candidates must contain the true neighbors; choose the radius generously.
+- **Locality constraint** (`candidate_mask`, CASSPAR-ICA only): if $\rho W$ can be nonzero only between nearby locations, give the candidate pairs (e.g. `neighbor_mask(coords, radius)`). Then $\rho W$ is estimated by quasi-maximum likelihood restricted to the candidates, started from zero and from the ICA estimate, and the support is selected within the candidates. The ICA estimate is only a starting value, so the method also works when the unconstrained ICA fails. The candidates must contain the true neighbors. With `candidate_mask="auto"` and `coords`, the radius is chosen by 3-fold cross-validation (contiguous blocks) of the held-out quasi-likelihood among the inter-location distances whose mean number of candidates per location is at most $N/50$ ($N$: number of samples) (`select_radius`, `candidate_radii`); if even the smallest radius exceeds this, the estimate is set to zero with a warning (too few samples).
 
 $\widehat W$ is obtained by row-standardizing $\widehat A$ (rows estimated as zero are kept as zero), so that $\widehat W$ is nonnegative and row-standardized as in the SAR model and $\rho$ is the common row sum of $A$. (Version 0.1 also divided $\widehat W$ by its largest singular value; this is available as `spectral_norm_normalize=True` but is not used in the paper.)
 
@@ -90,6 +90,9 @@ model.predict(X_new)                # (I - rho W)^{-1} X beta
 # locality constraint for CASSPAR-ICA: rho W may be nonzero only within a distance of 2
 from casspar import neighbor_mask
 model = CASSPAR(method="ica", candidate_mask=neighbor_mask(coords, 2.0)).fit(Y, X)   # coords: (n_locations, 2)
+# radius chosen by cross-validation
+model = CASSPAR(method="ica", candidate_mask="auto", coords=coords).fit(Y, X)
+model.locality_radius_, model.cv_scores_
 ```
 
 The model has a common intercept, and non-centered data are handled. If the means differ by location for reasons not explained by the model, center Y and X location by location (`Y - Y.mean(axis=0)`). **Do not scale Y location by location** (e.g. `StandardScaler` on the columns of Y): this changes $\rho W$ into $D^{-1} \rho W D$ and makes $\beta$ location dependent. To scale, divide Y and each covariate by a single standard deviation pooled over the samples and locations, as in the numerical example.
@@ -103,7 +106,8 @@ The model has a common intercept, and non-centered data are handled. If the mean
 | `row_standardize` | True | Row-standardize the estimate of $\rho W$ to obtain $\widehat W$ |
 | `spectral_norm_normalize` | False | Also divide $\widehat W$ by its largest singular value (version 0.1) |
 | `prune_threshold` | `"bic"` | Support selection of the ICA estimate (`"bic"`: BIC with quasi-ML refits; `"auto"`: threshold $3 \times 1.4826 \times$ MAD of version 0.2.0, which assumes that more than half of the elements are zero) |
-| `candidate_mask` | None | Locality constraint of CASSPAR-ICA: boolean matrix of the pairs $(i, j)$ for which $\rho w_{ij}$ may be nonzero (see `neighbor_mask`) |
+| `candidate_mask` | None | Locality constraint of CASSPAR-ICA: boolean matrix of the pairs $(i, j)$ for which $\rho w_{ij}$ may be nonzero (see `neighbor_mask`), or `"auto"` (radius by cross-validation; needs `coords`) |
+| `coords`, `cv_folds`, `samples_per_candidate`, `max_radii` | None, 3, 50, 5 | Settings of `candidate_mask="auto"` |
 | `n_lags` | 10 | Maximum power $L$ of $\widehat{W}$ in the instruments |
 | `n_bootstrap` | None | If > 1, $\widehat{W}$ is the median of the Step 1 estimates on bootstrap samples |
 | `random_state` | | Passed to DirectLiNGAM and FastICA |

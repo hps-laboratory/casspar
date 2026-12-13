@@ -88,6 +88,10 @@ class CASSPAR:
         n_jobs=None,
         random_state=None,
         candidate_mask=None,
+        coords=None,
+        cv_folds=3,
+        samples_per_candidate=50.0,
+        max_radii=5,
     ):
         """Construct a CASSPAR model.
 
@@ -145,6 +149,19 @@ class CASSPAR:
             estimate), so that far fewer parameters are estimated, and the
             support is then chosen within the candidates. The candidates must
             contain the true neighbors. None (default) allows all pairs.
+            ``"auto"``: the radius is chosen by cross-validation (needs
+            ``coords``; see :func:`select_radius`). The chosen radius and the
+            cross-validation scores are stored in ``locality_radius_`` and
+            ``cv_scores_``.
+        coords : array-like, shape (n_locations, n_dims), optional
+            Coordinates of the locations, for ``candidate_mask="auto"``.
+        cv_folds : int, optional (default=3)
+            Number of contiguous blocks of the cross-validation of the radius.
+        samples_per_candidate : float, optional (default=50)
+            Radii are tried only if the mean number of candidates per location
+            is at most ``n_samples / samples_per_candidate``.
+        max_radii : int, optional (default=5)
+            Maximum number of radii tried by the cross-validation.
         """
         if not isinstance(n_lags, (numbers.Integral, np.integer)) or n_lags < 0:
             raise ValueError("n_lags must be a non-negative integer.")
@@ -166,7 +183,20 @@ class CASSPAR:
         self._n_bootstrap = n_bootstrap
         self._n_jobs = n_jobs
         self._random_state = random_state
-        self._candidate_mask = None if candidate_mask is None else np.asarray(candidate_mask, dtype=bool)
+        if isinstance(candidate_mask, str):
+            if candidate_mask != "auto":
+                raise ValueError('candidate_mask must be None, "auto" or a boolean matrix.')
+            if coords is None:
+                raise ValueError('candidate_mask="auto" needs coords.')
+            self._candidate_mask = "auto"
+        else:
+            self._candidate_mask = None if candidate_mask is None else np.asarray(candidate_mask, dtype=bool)
+        self._coords = None if coords is None else np.asarray(coords, dtype=float)
+        self._cv_folds = cv_folds
+        self._samples_per_candidate = samples_per_candidate
+        self._max_radii = max_radii
+        self._locality_radius = None
+        self._cv_scores = None
 
         self._causal_order = None
         self._adjacency_matrix = None
@@ -276,8 +306,17 @@ class CASSPAR:
             model = FastDirectLiNGAM(random_state=seed)
             model.fit(R)
             return model.causal_order_, model.adjacency_matrix_
+        mask = self._candidate_mask
+        if isinstance(mask, str):  # "auto": radius by cross-validation
+            sel = select_radius(R, self._coords, cv_folds=self._cv_folds,
+                                samples_per_candidate=self._samples_per_candidate,
+                                max_radii=self._max_radii, random_state=seed)
+            self._locality_radius, self._cv_scores = sel["radius"], sel["scores"]
+            if sel["radius"] is None:  # too few samples for any radius
+                return None, np.zeros((R.shape[1], R.shape[1]))
+            return None, sel["adjacency"]
         return None, _ica_adjacency(R, prune_threshold=self._prune_threshold, random_state=seed,
-                                    candidate_mask=self._candidate_mask)
+                                    candidate_mask=mask)
 
     def _normalize(self, adjacency_matrix):
         W = adjacency_matrix
@@ -311,6 +350,16 @@ class CASSPAR:
             The causal order of the locations. ``None`` when W is estimated by bootstrapping.
         """
         return self._causal_order
+
+    @property
+    def locality_radius_(self):
+        """Radius chosen by cross-validation (``candidate_mask="auto"``; None if no radius was feasible)."""
+        return self._locality_radius
+
+    @property
+    def cv_scores_(self):
+        """Dict radius -> held-out quasi-negative-log-likelihood (``candidate_mask="auto"``)."""
+        return self._cv_scores
 
     @property
     def adjacency_matrix_(self):
@@ -564,6 +613,88 @@ def _local_quasi_ml(R, A_ica, candidate_mask):
     return best[0]
 
 
+def _heldout_nll(R_train, R_valid, A):
+    """Held-out quasi-negative-log-likelihood of A: G and the scales are fixed on R_train."""
+    P = A.shape[0]
+    S = (A != 0) & ~np.eye(P, dtype=bool)
+    E = R_train - R_train @ A.T
+    sub_gaussian = np.mean((E / E.std(0)) ** 4) - 3 < 0
+    if S.any():  # refit on the training data without the box check (the support is fixed)
+        A, _ = _quasi_ml(R_train, S, A, sub_gaussian)
+    E = R_train - R_train @ A.T
+    sig = E.std(0) + 1e-12
+    sign, logdet = np.linalg.slogdet(np.eye(P) - A)
+    if sign <= 0:
+        return np.inf
+    U = (R_valid - R_valid @ A.T) / sig
+    G = 0.25 * (U * U) ** 2 if sub_gaussian else np.logaddexp(U, -U)
+    return float(-logdet + np.log(sig).sum() + G.mean(0).sum())
+
+
+def candidate_radii(coords, n_samples, samples_per_candidate=50.0, max_radii=5):
+    """Radii to try for the locality constraint.
+
+    From the smallest radius that gives every location at least one candidate
+    (``d_min``) to the largest one whose mean number of candidates per location
+    is at most ``n_samples / samples_per_candidate`` (``d_max``), at the
+    distinct inter-location distances (if there are more than ``max_radii``,
+    the ``max_radii - 1`` smallest ones and ``d_max``). Returns an empty array
+    if ``d_min > d_max`` (too few samples).
+    """
+    coords = np.asarray(coords, dtype=float)
+    if coords.ndim == 1:
+        coords = coords[:, np.newaxis]
+    D = np.linalg.norm(coords[:, np.newaxis] - coords[np.newaxis], axis=2)
+    P = len(D)
+    np.fill_diagonal(D, np.inf)
+    d_min = D.min(axis=1).max()
+    levels = np.unique(np.round(D[np.isfinite(D)], 10))
+    levels = levels[levels >= d_min - 1e-12]
+    mean_cand = np.array([(D <= r * (1 + 1e-9)).sum() / P for r in levels])
+    levels = levels[mean_cand <= n_samples / samples_per_candidate]
+    if len(levels) > max_radii:  # the smallest radii (finest resolution near d_min) and d_max
+        levels = np.r_[levels[:max_radii - 1], levels[-1]]
+    return levels
+
+
+def select_radius(R, coords, cv_folds=3, samples_per_candidate=50.0, max_radii=5, random_state=None):
+    """Choose the radius of the locality constraint by cross-validation.
+
+    The residuals are split into ``cv_folds`` contiguous blocks (contiguous so
+    that serially correlated samples do not leak between folds). For each
+    radius from :func:`candidate_radii`, CASSPAR-ICA with the locality
+    constraint is fitted to the other blocks and scored by the quasi-negative-
+    log-likelihood of the held-out block; the radius with the smallest mean
+    score is refitted to all samples. ICA is run once per fold (it is only a
+    starting value). Returns a dict with ``radius`` (None if no radius is
+    feasible, with a warning), ``scores`` and ``adjacency``.
+    """
+    N, P = R.shape
+    # the cap refers to the final fit with all N samples (the factor was calibrated for it)
+    radii = candidate_radii(coords, N, samples_per_candidate, max_radii)
+    if len(radii) == 0:
+        warnings.warn("Too few samples for the locality constraint: even the smallest radius gives more "
+                      f"candidates per location than n_samples / {samples_per_candidate}. The estimate of "
+                      "CASSPAR-ICA is set to zero; more samples are needed.")
+        return {"radius": None, "scores": {}, "adjacency": np.zeros((P, P))}
+    blocks = np.array_split(np.arange(N), cv_folds)
+    scores = {float(r): [] for r in radii}
+    for k in range(cv_folds):
+        tr = np.concatenate([b for j, b in enumerate(blocks) if j != k])
+        R_tr, R_va = R[tr], R[blocks[k]]
+        A_ica = _ica_adjacency(R_tr, prune_threshold=None, random_state=random_state)
+        for r in radii:
+            A = _local_quasi_ml(R_tr, A_ica, neighbor_mask(coords, r))
+            if np.any(A):
+                A = _prune(A, "bic", R=R_tr)
+            scores[float(r)].append(_heldout_nll(R_tr, R_va, A))
+    mean = {r: float(np.mean(v)) for r, v in scores.items()}
+    best = min(mean, key=mean.get)
+    A = _ica_adjacency(R, prune_threshold="bic", random_state=random_state,
+                       candidate_mask=neighbor_mask(coords, best))
+    return {"radius": best, "scores": mean, "adjacency": A}
+
+
 def _prune(A, prune_threshold="auto", R=None, random_state=None):
     """Set small elements of the ICA estimate to zero.
 
@@ -737,7 +868,7 @@ def _independence_rejection(E, alpha=0.05, max_samples=500, random_state=None):
 
 def diagnose(Y, X, residualize=True, ridge_alpha=0.0, prune_threshold="bic",
              alpha=0.05, max_samples=500, n_bootstrap=None, random_state=None,
-             candidate_mask=None):
+             candidate_mask=None, coords=None):
     """Diagnostics for the acyclicity and the independence assumptions.
 
     Step 1 is run with both estimators. The acyclicity index is computed from
@@ -774,6 +905,12 @@ def diagnose(Y, X, residualize=True, ridge_alpha=0.0, prune_threshold="bic",
     Y = check_array(Y)
     X = check_array(X, allow_nd=True)
     R = _residualize(Y, X, ridge_alpha) if residualize else Y - Y.mean(axis=0, keepdims=True)
+
+    if isinstance(candidate_mask, str) and candidate_mask == "auto":
+        if coords is None:
+            raise ValueError('candidate_mask="auto" needs coords.')
+        r_sel = select_radius(R, coords, random_state=random_state)["radius"]
+        candidate_mask = None if r_sel is None else neighbor_mask(coords, r_sel)
 
     def _kappas(R_, seed):
         dag_ = FastDirectLiNGAM(random_state=seed).fit(R_)

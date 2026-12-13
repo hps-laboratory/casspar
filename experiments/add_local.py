@@ -1,8 +1,11 @@
 """Add CASSPAR-ICA-local (ICA with the locality constraint) to stored results.
 
-Usage: python add_local.py GRID [n_jobs]
+Usage: python add_local.py GRID [n_jobs] [--cv [--x-spatial XS]]
 reads results/mc_GRID_bic/results.jsonl and writes results/mc_GRID_local/results.jsonl
 (the same rows with the CASSPAR-ICA-local keys added; resumes by run_id).
+With --cv: adds CASSPAR-ICA-cv (radius chosen by cross-validation) to
+results/mc_GRID_local and writes results/mc_GRID_cv/results.jsonl, optionally only
+for the rows with x_spatial == XS.
 """
 import json, sys, warnings
 from pathlib import Path
@@ -11,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from run_one import run_one  # noqa: E402
 warnings.filterwarnings("ignore")
 HERE = Path(__file__).resolve().parent
-M = "CASSPAR-ICA-local"
+M = "CASSPAR-ICA-cv" if "--cv" in sys.argv else "CASSPAR-ICA-local"
 
 
 def job(row):
@@ -23,10 +26,14 @@ def job(row):
 
 
 if __name__ == "__main__":
-    grid = sys.argv[1]; n_jobs = int(sys.argv[2]) if len(sys.argv) > 2 else 2
-    src = HERE / "results" / f"mc_{grid}_bic" / "results.jsonl"
-    dst = HERE / "results" / f"mc_{grid}_local" / "results.jsonl"; dst.parent.mkdir(exist_ok=True)
+    grid = sys.argv[1]; n_jobs = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 2
+    cv = "--cv" in sys.argv
+    src = HERE / "results" / f"mc_{grid}_{'local' if cv else 'bic'}" / "results.jsonl"
+    dst = HERE / "results" / f"mc_{grid}_{'cv' if cv else 'local'}" / "results.jsonl"; dst.parent.mkdir(exist_ok=True)
     rows = [json.loads(l) for l in src.read_text().splitlines() if l.strip()]
+    if "--x-spatial" in sys.argv:
+        xs = float(sys.argv[sys.argv.index("--x-spatial") + 1])
+        rows = [r for r in rows if r["x_spatial"] == xs]
     done = set()
     if dst.exists():
         for l in dst.read_text().splitlines():
