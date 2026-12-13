@@ -48,7 +48,7 @@ CASSPAR_VARIANTS = {
 
 
 def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
-            n_lags=10, x_spatial=0.0, n_splits=None, diagnostics=False, return_arrays=False):
+            n_lags=10, x_spatial=0.0, n_splits=None, diagnostics=False, only=None, return_arrays=False):
     """Run one condition with one seed.
 
     Parameters
@@ -111,14 +111,15 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
     def to_original_scale(coef):
         return np.asarray(coef, dtype=float) * (scaler_Y.scale_[0] / np.maximum(scaler_X.scale_, 1e-12))
 
-    # 4. fit
-    lr = LinearRegression().fit(X_train_flat, Y_train.ravel())
-    lingam = DirectLiNGAM(measure="pwling").fit(np.column_stack([X_train_flat, Y_train.ravel()]))
-    B = lingam.adjacency_matrix_  # the last variable is Y
-
-    beta_hat = {"LR": to_original_scale(lr.coef_), "LiNGAM": to_original_scale(B[K, :K])}
-    Y_pred = {"LR": lr.predict(X_test_flat).reshape(Y_test.shape),
-              "LiNGAM": (X_test_flat @ B[K, :K]).reshape(Y_test.shape)}
+    # 4. fit (``only``: run only these CASSPAR variants, e.g. to recompute one method)
+    beta_hat, Y_pred = {}, {}
+    if only is None:
+        lr = LinearRegression().fit(X_train_flat, Y_train.ravel())
+        lingam = DirectLiNGAM(measure="pwling").fit(np.column_stack([X_train_flat, Y_train.ravel()]))
+        B = lingam.adjacency_matrix_  # the last variable is Y
+        beta_hat = {"LR": to_original_scale(lr.coef_), "LiNGAM": to_original_scale(B[K, :K])}
+        Y_pred = {"LR": lr.predict(X_test_flat).reshape(Y_test.shape),
+                  "LiNGAM": (X_test_flat @ B[K, :K]).reshape(Y_test.shape)}
 
     A_true = rho * W_true
     off_diag = ~np.eye(P, dtype=bool)
@@ -126,6 +127,8 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
     result = {"W_type": W_type, "P": P, "T": T, "seed": seed, "x_spatial": x_spatial}
     arrays = {}
     for m, kwargs in CASSPAR_VARIANTS.items():
+        if only is not None and m not in only:
+            continue
         if "n_splits" not in kwargs:
             kwargs = dict(kwargs, n_splits=n_splits)
         try:

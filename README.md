@@ -24,7 +24,7 @@ $$
 where $\xi$ stacks the covariates of all locations. $\Pi$ is estimated by least squares, and the residual satisfies $r = A r + e$ **whatever the spatial dependence of $X$**. $A$ is then estimated from the residuals by
 
 - `method="dag"` (**CASSPAR-DAG**): [DirectLiNGAM](https://github.com/cdt15/lingam), which assumes that $W$ is a directed acyclic graph (DAG), or
-- `method="ica"` (**CASSPAR-ICA**): FastICA (log-cosh contrast). The permutation of the rows of the unmixing matrix is fixed by the linear assignment that maximizes $\sum_i \log|u_{\pi(i) i}|$, and the scaling by the unit diagonal of $I - A$. $W$ may be symmetric or cyclic. Small elements are pruned with the threshold $3 \times 1.4826 \times \mathrm{MAD}$ of the off-diagonal elements (assumes a sparse $W$).
+- `method="ica"` (**CASSPAR-ICA**): FastICA (log-cosh contrast). The permutation of the rows of the unmixing matrix is fixed by the linear assignment that maximizes $\sum_i \log|u_{\pi(i) i}|$, and the scaling by the unit diagonal of $I - A$. $W$ may be symmetric or cyclic. The support of the estimate is then selected by BIC along a threshold path, each candidate support being refitted by quasi-maximum likelihood of the ICA model under $|a_{ij}| \le 1$ (`prune_threshold="bic"`); a support whose fit reaches this bound is not selected; this does not assume that $W$ is sparse. If more than 10% of the rows of the ICA estimate contain an element with $|a_{ij}| \ge 1$ (impossible under the diagonal dominance below), ICA is regarded as having failed (too few samples) and the estimate is set to zero with a warning.
 
 $\widehat W$ is obtained by row-standardizing $\widehat A$ (rows estimated as zero are kept as zero), so that $\widehat W$ is nonnegative and row-standardized as in the SAR model and $\rho$ is the common row sum of $A$. (Version 0.1 also divided $\widehat W$ by its largest singular value; this is available as `spectral_norm_normalize=True` but is not used in the paper.)
 
@@ -97,7 +97,7 @@ The model has a common intercept, and non-centered data are handled. If the mean
 | `n_splits` | None | Number of folds of the sample splitting in Step 2 (`None`: no splitting, $V = 1$) |
 | `row_standardize` | True | Row-standardize the estimate of $\rho W$ to obtain $\widehat W$ |
 | `spectral_norm_normalize` | False | Also divide $\widehat W$ by its largest singular value (version 0.1) |
-| `prune_threshold` | `"auto"` | Threshold of the ICA estimate (`"auto"`: $3 \times 1.4826 \times$ MAD) |
+| `prune_threshold` | `"bic"` | Support selection of the ICA estimate (`"bic"`: BIC with quasi-ML refits; `"auto"`: threshold $3 \times 1.4826 \times$ MAD of version 0.2.0, which assumes that more than half of the elements are zero) |
 | `n_lags` | 10 | Maximum power $L$ of $\widehat{W}$ in the instruments |
 | `n_bootstrap` | None | If > 1, $\widehat{W}$ is the median of the Step 1 estimates on bootstrap samples |
 | `random_state` | | Passed to DirectLiNGAM and FastICA |
@@ -131,8 +131,9 @@ The grids `revision`, `large_t` and `diagnostics` use Step 2 without sample spli
 
 Main results (medians over 200 seeds):
 
-- With spatially dependent covariates, the relative error of $\widehat{\rho W}$ of CASSPAR-naive is 2.2–5.9 (worse than estimating zero), whereas CASSPAR-DAG and CASSPAR-ICA are as accurate as with independent covariates (medians differ by at most 0.03).
-- For the cyclic Type 3 ($P = 25$), only CASSPAR-ICA recovers $W$: its relative error is 1.00, 0.84, 0.50 and 0.10 for $T = 400$, 1,000, 2,000 and 6,000. With $P = 9$, the pruning removes all elements.
+- With spatially dependent covariates, the relative error of $\widehat{\rho W}$ of CASSPAR-naive is 2.2–5.9 (worse than estimating zero), whereas CASSPAR-DAG and CASSPAR-ICA are as accurate as with independent covariates (medians differ by at most 0.01).
+- For the cyclic Type 3, only CASSPAR-ICA recovers $W$: its relative error is 0.64, 0.27, 0.14 ($P = 9$) and 1.00, 0.60, 0.26 ($P = 25$) for $T = 400$, 1,000, 2,000, and 0.08 for $P = 25$, $T = 6000$. A value of 1.00 means that the failure check set $\widehat A$ to zero (more samples needed); this happens with $P \ge 25$, $T = 400$ and with $P = 49$, $T = 1000$.
+- $\widehat\rho$ of CASSPAR-ICA for Type 3 is 0.63–0.70 whenever the failure check is not triggered (it was biased toward zero with the earlier MAD pruning).
 - $\widehat\rho$ of CASSPAR-DAG is 0.69–0.70 for Types 1 and 2 with $T \ge 1000$ (true: 0.7), and that of the appropriate estimator is 0.70 for all types with $T = 6000$.
 - The rule `kappa < 0.05` chose the correct estimator in all 1,200 data sets of the diagnostics grid ($P = 25$, $T \in \{2000, 6000\}$).
 - Sample splitting in Step 2 increased the error of $\widehat\beta$ in most conditions (e.g., 0.006 → 0.378 for Type 2, $P = 49$, $T = 1000$).

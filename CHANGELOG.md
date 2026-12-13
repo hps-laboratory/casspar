@@ -2,6 +2,12 @@
 
 ## 0.2.0 (revision of the paper)
 
+### Support selection of CASSPAR-ICA
+- `prune_threshold` now defaults to `"bic"`: the support of the ICA estimate is chosen by BIC along a threshold path, each candidate support being refitted by quasi-maximum likelihood of the ICA model (`_prune_ebic`, `_quasi_ml`). The MAD threshold (`"auto"`) assumed that more than half of the off-diagonal elements are zero and removed every element of a dense W (e.g. Type 3 with P = 9). If more than 10% of the rows of the ICA estimate contain an element with |a_ij| >= 1, which contradicts the diagonal dominance, ICA is regarded as having failed and the estimate is set to zero with a warning. `diagnose` uses the same rule.
+- The quasi-ML refit is bounded to |a_ij| <= 1 (implied by Assumption 3). Without the bound, the unit-diagonal parametrization let a row of A grow without limit, and 2.3% of the runs of the revision grid (mostly Type 3 with P = 9) gave diverged estimates (relative error > 3). A support whose fit reaches the bound is not selected; if none remains, the estimate is set to zero with a warning.
+- Results (medians, 200 seeds): relative error of CASSPAR-ICA for Type 3 with P = 25 is 1.00 / 0.60 / 0.26 / 0.08 for T = 400 / 1000 / 2000 / 6000 (MAD pruning: 1.00 / 0.84 / 0.50 / 0.10); with P = 9 it is 0.64 / 0.27 / 0.14 (MAD: 1.00, every element removed). rho_hat of CASSPAR-ICA for Type 3 is 0.63-0.70 whenever ICA did not fail (MAD: at most 0.52). The rule kappa < 0.05 chose the correct estimator in all 1,200 data sets of the diagnostics grid.
+- Experiments: `run_one(only=...)` and `rerun_ica.py` recompute CASSPAR-ICA in stored results; `experiments/sample_size/` holds the exploratory comparisons of estimators and pruning rules.
+
 ### Corrections after an external review
 - `spectral_norm_normalize` now defaults to False: W is nonnegative and row-standardized as in the paper, and `rho_` is the common row sum of `rho W`. Dividing by the largest singular value made `rho_` depend on the noise of the estimated W (upward bias). The true W of the simulation is now row-standardized only, and all grids were rerun.
 - 2SLS rewritten with an SVD-based least-squares solver and a constant column in the instruments: the previous version projected onto a rank-deficient QR basis, dropped the constant from the first stage (biased intercept and rho for non-centered data) and could fail with `LinAlgError`.

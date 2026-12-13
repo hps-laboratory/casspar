@@ -4,10 +4,11 @@ Spatial Autoregressive Model).
 """
 
 import numbers
+import warnings
 
 import numpy as np
 from joblib import Parallel, delayed
-from scipy.optimize import linear_sum_assignment
+from scipy.optimize import linear_sum_assignment, minimize
 from sklearn.decomposition import FastICA
 from sklearn.model_selection import KFold
 from sklearn.utils import check_array, resample
@@ -80,7 +81,7 @@ class CASSPAR:
         residualize=True,
         ridge_alpha=0.0,
         n_splits=None,
-        prune_threshold="auto",
+        prune_threshold="bic",
         row_standardize=True,
         spectral_norm_normalize=False,
         n_bootstrap=None,
@@ -109,11 +110,15 @@ class CASSPAR:
             Number of folds of the sample splitting in Step 2. If ``None`` or
             ``<= 1`` (default, ``V = 1`` in the paper), the W estimated from
             all samples is also used in Step 2.
-        prune_threshold : float, "auto" or None, optional (default="auto")
-            Only for ``method="ica"``. Elements of the estimate of ``rho W``
-            whose absolute value is below the threshold are set to zero.
-            ``"auto"`` uses three times the robust standard deviation (MAD) of
-            the off-diagonal elements, which assumes that ``W`` is sparse.
+        prune_threshold : "bic", "auto", float or None, optional (default="bic")
+            Only for ``method="ica"``. How small elements of the ICA estimate
+            of ``rho W`` are set to zero. ``"bic"``: the support is chosen by
+            BIC along a threshold path, each support being refitted by
+            quasi-maximum likelihood (no sparsity assumption). ``"auto"``:
+            threshold of three times the robust standard deviation (MAD) of
+            the off-diagonal elements (version 0.2.0; assumes that more than
+            half of them are zero, and removes everything otherwise). A float
+            is used as the threshold; None disables pruning.
         row_standardize : bool, optional (default=True)
             Whether to row-standardize the W estimated in Step 1.
         spectral_norm_normalize : bool, optional (default=False)
@@ -492,19 +497,142 @@ def _ica_adjacency(R, prune_threshold="auto", random_state=None, max_iter=5000, 
     B = B / d[:, np.newaxis]
     A = np.eye(n_locations) - B
     np.fill_diagonal(A, 0.0)
-    return _prune(A, prune_threshold)
+    return _prune(A, prune_threshold, R=R, random_state=random_state)
 
 
-def _prune(A, prune_threshold="auto"):
-    """Set the elements of A below the threshold to zero ("auto": 3 x 1.4826 x MAD of the off-diagonal elements)."""
+def _prune(A, prune_threshold="auto", R=None, random_state=None):
+    """Set small elements of the ICA estimate to zero.
+
+    ``"auto"``: threshold ``3 x 1.4826 x MAD`` of the off-diagonal elements
+    (assumes that more than half of them are zero). ``"bic"``: support chosen
+    along a threshold path by an extended BIC of the quasi-likelihood of the
+    ICA model, each support being refitted by quasi-maximum likelihood
+    (needs the residuals ``R``; see :func:`_prune_ebic`). A float is used as
+    the threshold itself; None or 0 disables pruning.
+    """
     A = np.array(A, dtype=float)
-    if prune_threshold == "auto":
+    if isinstance(prune_threshold, str) and prune_threshold == "bic":
+        if R is None:
+            raise ValueError('prune_threshold="bic" needs the residuals R.')
+        return _prune_ebic(A, R)
+    if isinstance(prune_threshold, str) and prune_threshold == "auto":
         off = A[~np.eye(A.shape[0], dtype=bool)]
         mad = np.median(np.abs(off - np.median(off)))
         prune_threshold = 3.0 * 1.4826 * mad
     if prune_threshold:
         A[np.abs(A) < prune_threshold] = 0.0
     return A
+
+
+def _quasi_ml(R, support, A_init, sub_gaussian, maxiter=500):
+    """Quasi-ML of ``r = A r + e`` with ``A`` restricted to ``support`` (unit-diagonal ``I - A``).
+
+    The density of ``e_i / sigma_i`` is proportional to ``exp(-u^4 / 4)``
+    (sub-Gaussian) or ``1 / cosh(u)`` (super-Gaussian). Returns ``(A, nll)``,
+    nll being the negative quasi-log-likelihood per sample.
+    """
+    T, P = R.shape
+    idx = np.where(support)
+    na = len(idx[0])
+    def G_dG(U):  # value and derivative of -log density (products are much faster than u ** k)
+        if sub_gaussian:
+            U2 = U * U
+            return 0.25 * U2 * U2, U2 * U
+        return np.logaddexp(U, -U), np.tanh(U)
+
+    def f(theta):
+        Am = np.zeros((P, P))
+        Am[idx] = theta[:na]
+        s = theta[na:]
+        sig = np.exp(s)
+        B = np.eye(P) - Am
+        sign, logdet = np.linalg.slogdet(B)
+        if sign <= 0:
+            return 1e10, np.zeros_like(theta)
+        E = R - R @ Am.T
+        U = E / sig
+        G, dG = G_dG(U)
+        val = -logdet + s.sum() + G.mean(0).sum()
+        gA = np.linalg.inv(B).T - ((dG / sig).T @ R) / T
+        gs = 1.0 - (dG * U).mean(0)
+        return val, np.concatenate([gA[idx], gs])
+
+    E0 = R - R @ A_init.T
+    theta0 = np.concatenate([A_init[idx], np.log(E0.std(0) + 1e-12)])
+    # Assumption 3 implies |a_ij| < 1. The box keeps the fit away from the degenerate directions
+    # of the unit-diagonal parametrization (a row of A growing without bound).
+    bounds = [(-1.0, 1.0)] * na + [(None, None)] * P
+    theta0[:na] = np.clip(theta0[:na], -1.0, 1.0)
+    res = minimize(f, theta0, jac=True, method="L-BFGS-B", bounds=bounds, options=dict(maxiter=maxiter))
+    A = np.zeros((P, P))
+    A[idx] = res.x[:na]
+    return A, float(res.fun)
+
+
+def _prune_ebic(A0, R, gamma=0.0, n_thresholds=15, n_refine=12, max_violation=0.1):
+    """Choose the support of A by an extended BIC along a threshold path.
+
+    For thresholds at quantiles of the off-diagonal ``|A0|`` (from the
+    largest to zero), the elements above the threshold are refitted by
+    quasi-ML (:func:`_quasi_ml`, warm-started along the path), and the
+    support minimizing ``2 N nll + k log N + 2 gamma log C(P(P-1), k)``
+    (k: number of nonzero elements) is chosen: BIC for ``gamma = 0``
+    (default), the extended BIC of Chen and Chen (2008) for ``gamma > 0``. The
+    path is then refined between the neighbors of the chosen threshold.
+    Unlike the MAD rule, this does not assume that most elements are zero.
+    If more than ``max_violation`` of the rows of ``A0`` contain an element
+    with ``|a_ij| >= 1``, which contradicts Assumption 3, ICA is considered
+    to have failed and a zero matrix is returned with a warning.
+    """
+    from scipy.special import gammaln
+    N, P = R.shape
+    off = ~np.eye(P, dtype=bool)
+    # Assumption 3 implies |a_ij| < 1. If many rows of the ICA estimate contain an element with
+    # |a_ij| >= 1, ICA has failed (too few samples for P); the estimate is returned as zero.
+    if np.mean((np.abs(A0) * off >= 1).any(axis=1)) > max_violation:
+        warnings.warn("The ICA estimate violates the diagonal dominance (Assumption 3) in "
+                      f"{np.mean((np.abs(A0) * off >= 1).any(axis=1)):.0%} of the rows; ICA is "
+                      "considered to have failed and the estimate is set to zero. More samples are needed.")
+        return np.zeros_like(A0)
+    E0 = R - R @ A0.T
+    sub_gaussian = np.mean((E0 / E0.std(0)) ** 4) - 3 < 0
+    p = P * (P - 1)
+    abs_off = np.abs(A0[off])
+    fits = {}
+
+    def evaluate(t, A_prev):
+        support = off & (np.abs(A0) > t)
+        k = int(support.sum())
+        if k == 0:
+            A, nll = np.zeros_like(A0), _quasi_ml(R, support, np.zeros_like(A0), sub_gaussian)[1]
+        else:
+            A, nll = _quasi_ml(R, support, np.where(A_prev != 0, A_prev, A0) * support, sub_gaussian)
+        logC = gammaln(p + 1) - gammaln(k + 1) - gammaln(p - k + 1)
+        crit = 2 * N * nll + k * np.log(N) + 2 * gamma * logC
+        # a fit on the boundary |a_ij| = 1 of the box violates Assumption 3 and is not selected
+        fits[t] = (crit if np.abs(A).max() < 1 - 1e-6 else np.inf, A)
+        return A
+
+    coarse = np.unique(np.r_[0.0, np.quantile(abs_off, np.linspace(0, 1, n_thresholds + 1)[1:-1])])[::-1]
+    A_prev = np.zeros_like(A0)
+    for t in coarse:
+        A_prev = evaluate(t, A_prev)
+    if not np.isfinite([fits[t][0] for t in coarse]).any():
+        warnings.warn("No refitted support satisfies Assumption 3; ICA is considered to have failed "
+                      "and the estimate is set to zero. More samples are needed.")
+        return np.zeros_like(A0)
+    j = int(np.argmin([fits[t][0] for t in coarse]))
+    hi = coarse[j - 1] if j > 0 else abs_off.max()
+    lo = coarse[j + 1] if j + 1 < len(coarse) else 0.0
+    between = np.sort(abs_off[(abs_off < hi) & (abs_off > lo)])[::-1]
+    if len(between) > 0:
+        A_prev = fits[coarse[j - 1]][1] if j > 0 else np.zeros_like(A0)
+        picks = between[np.unique(np.linspace(0, len(between) - 1, min(n_refine, len(between))).astype(int))]
+        for t in picks:  # threshold just below each picked value keeps it
+            t = np.nextafter(t, -np.inf)
+            if t not in fits:
+                A_prev = evaluate(t, A_prev)
+    return min(fits.values(), key=lambda v: v[0])[1]
 
 
 def acyclicity_index(adjacency_matrix, causal_order):
@@ -543,7 +671,7 @@ def _independence_rejection(E, alpha=0.05, max_samples=500, random_state=None):
     return float(np.mean(p_values < alpha)), n_holm / m
 
 
-def diagnose(Y, X, residualize=True, ridge_alpha=0.0, prune_threshold="auto",
+def diagnose(Y, X, residualize=True, ridge_alpha=0.0, prune_threshold="bic",
              alpha=0.05, max_samples=500, n_bootstrap=None, random_state=None):
     """Diagnostics for the acyclicity and the independence assumptions.
 
@@ -585,7 +713,7 @@ def diagnose(Y, X, residualize=True, ridge_alpha=0.0, prune_threshold="auto",
     def _kappas(R_, seed):
         dag_ = FastDirectLiNGAM(random_state=seed).fit(R_)
         A_raw = _ica_adjacency(R_, prune_threshold=None, random_state=seed)
-        A_ica_ = _prune(A_raw, prune_threshold)
+        A_ica_ = _prune(A_raw, prune_threshold, R=R_)
         return dag_, A_ica_, (acyclicity_index(A_ica_, dag_.causal_order_),
                               acyclicity_index(A_raw, dag_.causal_order_))
 
