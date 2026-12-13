@@ -583,7 +583,7 @@ def neighbor_mask(coords, radius):
     return (D > 0) & (D <= radius * (1 + 1e-9))
 
 
-def _local_quasi_ml(R, A_ica, candidate_mask):
+def _local_quasi_ml(R, A_ica, candidate_mask, sub_gaussian=None):
     """Quasi-ML of A restricted to ``candidate_mask`` (locality constraint).
 
     Started from zero and from the ICA estimate (restricted to the candidates
@@ -602,8 +602,8 @@ def _local_quasi_ml(R, A_ica, candidate_mask):
     best = None
     for A_init in (np.zeros((P, P)), np.clip(A_ica * M, -0.99, 0.99)):
         E0 = R - R @ A_init.T
-        sub_gaussian = np.mean((E0 / E0.std(0)) ** 4) - 3 < 0
-        A, nll = _quasi_ml(R, M, A_init, sub_gaussian, maxiter=2000)
+        sg = np.mean((E0 / E0.std(0)) ** 4) - 3 < 0 if sub_gaussian is None else sub_gaussian
+        A, nll = _quasi_ml(R, M, A_init, sg, maxiter=2000)
         if np.abs(A).max() < 1 - 1e-6 and (best is None or nll < best[1]):
             best = (A, nll)
     if best is None:
@@ -613,16 +613,16 @@ def _local_quasi_ml(R, A_ica, candidate_mask):
     return best[0]
 
 
-def _heldout_nll(R_train, R_valid, A):
-    """Held-out quasi-negative-log-likelihood of A: G and the scales are fixed on R_train."""
+def _heldout_nll(R_train, R_valid, A, sub_gaussian):
+    """Held-out quasi-negative-log-likelihood (10) of the support of A.
+
+    A and the scales sigma are the quasi-ML estimates on ``R_train`` restricted
+    to the support of ``A`` (and to the box ``|a_ij| <= 1``); the criterion is
+    then evaluated on ``R_valid`` with these values and the same ``G``.
+    """
     P = A.shape[0]
     S = (A != 0) & ~np.eye(P, dtype=bool)
-    E = R_train - R_train @ A.T
-    sub_gaussian = np.mean((E / E.std(0)) ** 4) - 3 < 0
-    if S.any():  # refit on the training data without the box check (the support is fixed)
-        A, _ = _quasi_ml(R_train, S, A, sub_gaussian)
-    E = R_train - R_train @ A.T
-    sig = E.std(0) + 1e-12
+    A, _, sig = _quasi_ml(R_train, S, A, sub_gaussian, return_scale=True)
     sign, logdet = np.linalg.slogdet(np.eye(P) - A)
     if sign <= 0:
         return np.inf
@@ -666,8 +666,12 @@ def select_radius(R, coords, cv_folds=3, samples_per_candidate=50.0, max_radii=5
     constraint is fitted to the other blocks and scored by the quasi-negative-
     log-likelihood of the held-out block; the radius with the smallest mean
     score is refitted to all samples. ICA is run once per fold (it is only a
-    starting value). Returns a dict with ``radius`` (None if no radius is
-    feasible, with a warning), ``scores`` and ``adjacency``.
+    starting value). The function ``G`` of the quasi-likelihood is fixed for
+    all folds and radii by the sign of the pooled excess kurtosis of ``R``
+    (if all disturbances are sub-Gaussian, so is every element of ``R``), so
+    that the held-out scores are comparable. Returns a dict with ``radius``
+    (None if no radius is feasible, with a warning), ``scores`` and
+    ``adjacency``.
     """
     N, P = R.shape
     # the cap refers to the final fit with all N samples (the factor was calibrated for it)
@@ -677,6 +681,12 @@ def select_radius(R, coords, cv_folds=3, samples_per_candidate=50.0, max_radii=5
                       f"candidates per location than n_samples / {samples_per_candidate}. The estimate of "
                       "CASSPAR-ICA is set to zero; more samples are needed.")
         return {"radius": None, "scores": {}, "adjacency": np.zeros((P, P))}
+    sub = bool(np.mean((R / R.std(0)) ** 4) - 3 < 0)
+
+    def fit(R_, A_ica, r):
+        A = _local_quasi_ml(R_, A_ica, neighbor_mask(coords, r), sub_gaussian=sub)
+        return _prune_ebic(A, R_, sub_gaussian=sub) if np.any(A) else A
+
     blocks = np.array_split(np.arange(N), cv_folds)
     scores = {float(r): [] for r in radii}
     for k in range(cv_folds):
@@ -684,14 +694,10 @@ def select_radius(R, coords, cv_folds=3, samples_per_candidate=50.0, max_radii=5
         R_tr, R_va = R[tr], R[blocks[k]]
         A_ica = _ica_adjacency(R_tr, prune_threshold=None, random_state=random_state)
         for r in radii:
-            A = _local_quasi_ml(R_tr, A_ica, neighbor_mask(coords, r))
-            if np.any(A):
-                A = _prune(A, "bic", R=R_tr)
-            scores[float(r)].append(_heldout_nll(R_tr, R_va, A))
+            scores[float(r)].append(_heldout_nll(R_tr, R_va, fit(R_tr, A_ica, r), sub))
     mean = {r: float(np.mean(v)) for r, v in scores.items()}
     best = min(mean, key=mean.get)
-    A = _ica_adjacency(R, prune_threshold="bic", random_state=random_state,
-                       candidate_mask=neighbor_mask(coords, best))
+    A = fit(R, _ica_adjacency(R, prune_threshold=None, random_state=random_state), best)
     return {"radius": best, "scores": mean, "adjacency": A}
 
 
@@ -719,7 +725,7 @@ def _prune(A, prune_threshold="auto", R=None, random_state=None):
     return A
 
 
-def _quasi_ml(R, support, A_init, sub_gaussian, maxiter=500):
+def _quasi_ml(R, support, A_init, sub_gaussian, maxiter=500, return_scale=False):
     """Quasi-ML of ``r = A r + e`` with ``A`` restricted to ``support`` (unit-diagonal ``I - A``).
 
     The density of ``e_i / sigma_i`` is proportional to ``exp(-u^4 / 4)``
@@ -761,10 +767,12 @@ def _quasi_ml(R, support, A_init, sub_gaussian, maxiter=500):
     res = minimize(f, theta0, jac=True, method="L-BFGS-B", bounds=bounds, options=dict(maxiter=maxiter))
     A = np.zeros((P, P))
     A[idx] = res.x[:na]
+    if return_scale:  # quasi-ML scales sigma_i
+        return A, float(res.fun), np.exp(res.x[na:])
     return A, float(res.fun)
 
 
-def _prune_ebic(A0, R, gamma=0.0, n_thresholds=15, n_refine=12, max_violation=0.1):
+def _prune_ebic(A0, R, gamma=0.0, n_thresholds=15, n_refine=12, max_violation=0.1, sub_gaussian=None):
     """Choose the support of A by an extended BIC along a threshold path.
 
     For thresholds at quantiles of the off-diagonal ``|A0|`` (from the
@@ -790,7 +798,8 @@ def _prune_ebic(A0, R, gamma=0.0, n_thresholds=15, n_refine=12, max_violation=0.
                       "considered to have failed and the estimate is set to zero. More samples are needed.")
         return np.zeros_like(A0)
     E0 = R - R @ A0.T
-    sub_gaussian = np.mean((E0 / E0.std(0)) ** 4) - 3 < 0
+    if sub_gaussian is None:
+        sub_gaussian = np.mean((E0 / E0.std(0)) ** 4) - 3 < 0
     p = P * (P - 1)
     abs_off = np.abs(A0[off])
     fits = {}
