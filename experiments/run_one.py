@@ -31,7 +31,7 @@ from sklearn.metrics import mean_absolute_error
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
-from casspar import CASSPAR, diagnose
+from casspar import CASSPAR, diagnose, neighbor_mask
 from casspar.casspar import _two_stage_least_squares
 
 try:
@@ -39,12 +39,16 @@ try:
 except ImportError:
     import simulation as sim
 
-METHODS = ("LR", "LiNGAM", "CASSPAR-v0.1", "CASSPAR-DAG", "CASSPAR-ICA")
+METHODS = ("LR", "LiNGAM", "CASSPAR-v0.1", "CASSPAR-DAG", "CASSPAR-ICA", "CASSPAR-ICA-local")
 CASSPAR_VARIANTS = {
     "CASSPAR-v0.1": dict(residualize=False, n_splits=None),
     "CASSPAR-DAG": dict(method="dag"),
     "CASSPAR-ICA": dict(method="ica"),
+    # locality constraint: rho W may be nonzero only between locations within LOCAL_RADIUS grid
+    # units (the true neighbors are within sqrt(2)); only run when requested with ``only``
+    "CASSPAR-ICA-local": dict(method="ica"),
 }
+LOCAL_RADIUS = 2.0
 
 
 def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
@@ -127,8 +131,12 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
     result = {"W_type": W_type, "P": P, "T": T, "seed": seed, "x_spatial": x_spatial}
     arrays = {}
     for m, kwargs in CASSPAR_VARIANTS.items():
-        if only is not None and m not in only:
+        if (only is not None and m not in only) or (only is None and m == "CASSPAR-ICA-local"):
             continue
+        if m == "CASSPAR-ICA-local":
+            n_grid = int(round(np.sqrt(P)))
+            coords = np.array([(i, j) for i in range(n_grid) for j in range(n_grid)], dtype=float)
+            kwargs = dict(kwargs, candidate_mask=neighbor_mask(coords, LOCAL_RADIUS))
         if "n_splits" not in kwargs:
             kwargs = dict(kwargs, n_splits=n_splits)
         try:
@@ -157,7 +165,7 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
     for m in beta_hat:
         result[f"beta_MAE_{m}"] = float(mean_absolute_error(beta, beta_hat[m]))
         result[f"y_MAE_{m}"] = float(mean_absolute_error(Y_test.ravel(), Y_pred[m].ravel()))
-        if m in ("CASSPAR-DAG", "CASSPAR-ICA") and f"beta_MAE_{m}_nosplit" not in result:
+        if m in ("CASSPAR-DAG", "CASSPAR-ICA", "CASSPAR-ICA-local") and f"beta_MAE_{m}_nosplit" not in result:
             result[f"beta_MAE_{m}_nosplit"] = result[f"beta_MAE_{m}"]
 
     if diagnostics:

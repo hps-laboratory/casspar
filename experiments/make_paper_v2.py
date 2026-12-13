@@ -28,8 +28,10 @@ warnings.filterwarnings("ignore")
 HERE = Path(__file__).resolve().parent
 DATA, OUT = HERE / "data_v2", HERE / "paper_v2"
 CASSPAR = ["CASSPAR-v0.1", "CASSPAR-DAG", "CASSPAR-ICA"]
-LABEL = {"CASSPAR-v0.1": "CASSPAR-naive"}  # in the paper: DirectLiNGAM applied directly to y
+LABEL = {"CASSPAR-v0.1": "CASSPAR-naive",  # in the paper: DirectLiNGAM applied directly to y
+         "CASSPAR-ICA-local": "CASSPAR-ICA (local)"}
 PAPER = [LABEL.get(m, m) for m in CASSPAR]
+PAPER_FIG = PAPER + [LABEL["CASSPAR-ICA-local"]]  # curves in Figs. 4b-6 (with the locality constraint)
 
 
 def _relabel(df):
@@ -60,16 +62,21 @@ def figures():
     plotting.use_paper_style()
     relerr = pd.read_csv(DATA / "revision" / "relerr_A.csv")
     beta = pd.read_csv(DATA / "revision" / "mae_beta.csv")
-    beta = beta[beta["method"].isin(["LR", "LiNGAM", "CASSPAR-v0.1", "CASSPAR-DAG_nosplit", "CASSPAR-ICA_nosplit"])]
+    beta = beta[beta["method"].isin(["LR", "LiNGAM", "CASSPAR-v0.1", "CASSPAR-DAG_nosplit", "CASSPAR-ICA_nosplit",
+                                     "CASSPAR-ICA-local_nosplit"])]
     beta = beta.assign(method=beta["method"].str.replace("_nosplit", "", regex=False))
     for xs, name in X_NAME.items():
-        fig = plotting.plot_mae(_relabel(relerr[relerr["x_spatial"] == xs]), methods=PAPER, sharey="col")
+        fig = plotting.plot_mae(_relabel(relerr[relerr["x_spatial"] == xs]), methods=PAPER_FIG, sharey="col")
         _style(fig, r"$\mathrm{RE}_{\widehat{\boldsymbol{A}}}$").savefig(OUT / f"relerr_{name}.pdf", bbox_inches="tight")
         plt.close(fig)
-        fig = plotting.plot_mae(_relabel(beta[beta["x_spatial"] == xs]), methods=["LR", "LiNGAM"] + PAPER, sharey="col",
+        fig = plotting.plot_mae(_relabel(beta[beta["x_spatial"] == xs]), methods=["LR", "LiNGAM"] + PAPER_FIG, sharey="col",
                                 band=None)
         _style(fig, r"MAE of $\widehat{\boldsymbol{\beta}}$", log=True).savefig(OUT / f"beta_{name}.pdf", bbox_inches="tight")
         plt.close(fig)
+
+
+def single_runs():
+    plotting.use_paper_style()
     # single runs (P = 49, T = 2000, covariates independent over locations)
     runs = {w: run_one(W_type=w, P=49, T=2000, seed=None, return_arrays=True) for w in W_TYPES}
     rows = []
@@ -136,4 +143,5 @@ if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     tables()
     figures()
+    single_runs()
     print("saved ->", OUT)

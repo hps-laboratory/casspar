@@ -87,6 +87,7 @@ class CASSPAR:
         n_bootstrap=None,
         n_jobs=None,
         random_state=None,
+        candidate_mask=None,
     ):
         """Construct a CASSPAR model.
 
@@ -135,6 +136,15 @@ class CASSPAR:
             ``None`` means 1 and ``-1`` means using all processors.
         random_state : int, optional (default=None)
             ``random_state`` is the seed used by the random number generator.
+        candidate_mask : array-like of bool, shape (n_locations, n_locations), optional
+            Only for ``method="ica"``. Locality constraint: ``rho W`` may be
+            nonzero only where ``candidate_mask`` is True (e.g. pairs of
+            locations within a distance; see :func:`neighbor_mask`). Then
+            ``rho W`` is estimated by quasi-maximum likelihood of the ICA model
+            restricted to the candidates (started from zero and from the ICA
+            estimate), so that far fewer parameters are estimated, and the
+            support is then chosen within the candidates. The candidates must
+            contain the true neighbors. None (default) allows all pairs.
         """
         if not isinstance(n_lags, (numbers.Integral, np.integer)) or n_lags < 0:
             raise ValueError("n_lags must be a non-negative integer.")
@@ -156,6 +166,7 @@ class CASSPAR:
         self._n_bootstrap = n_bootstrap
         self._n_jobs = n_jobs
         self._random_state = random_state
+        self._candidate_mask = None if candidate_mask is None else np.asarray(candidate_mask, dtype=bool)
 
         self._causal_order = None
         self._adjacency_matrix = None
@@ -265,7 +276,8 @@ class CASSPAR:
             model = FastDirectLiNGAM(random_state=seed)
             model.fit(R)
             return model.causal_order_, model.adjacency_matrix_
-        return None, _ica_adjacency(R, prune_threshold=self._prune_threshold, random_state=seed)
+        return None, _ica_adjacency(R, prune_threshold=self._prune_threshold, random_state=seed,
+                                    candidate_mask=self._candidate_mask)
 
     def _normalize(self, adjacency_matrix):
         W = adjacency_matrix
@@ -474,7 +486,8 @@ def _residualize(Y, X, ridge_alpha=0.0):
     return Yc - Xi @ coef
 
 
-def _ica_adjacency(R, prune_threshold="auto", random_state=None, max_iter=5000, tol=1e-7):
+def _ica_adjacency(R, prune_threshold="auto", random_state=None, max_iter=5000, tol=1e-7,
+                   candidate_mask=None):
     """Estimate ``A = rho W`` of ``r = A r + eps`` without assuming acyclicity.
 
     ICA gives an unmixing matrix U (``eps = U r``) that estimates ``I - A`` up
@@ -482,6 +495,10 @@ def _ica_adjacency(R, prune_threshold="auto", random_state=None, max_iter=5000, 
     diagonally dominant by rows, the row permutation that maximizes
     ``sum_i log |U[pi(i), i]|`` is the correct one; the scaling is fixed by
     the unit diagonal.
+
+    With ``candidate_mask`` (locality constraint), A is refitted by quasi-ML
+    restricted to the candidates (:func:`_local_quasi_ml`) before the
+    support selection.
     """
     n_locations = R.shape[1]
     ica = FastICA(whiten="unit-variance", fun="logcosh", max_iter=max_iter, tol=tol,
@@ -497,7 +514,54 @@ def _ica_adjacency(R, prune_threshold="auto", random_state=None, max_iter=5000, 
     B = B / d[:, np.newaxis]
     A = np.eye(n_locations) - B
     np.fill_diagonal(A, 0.0)
+    if candidate_mask is not None:
+        A = _local_quasi_ml(R, A, candidate_mask)
+        if not np.any(A):
+            return A
     return _prune(A, prune_threshold, R=R, random_state=random_state)
+
+
+def neighbor_mask(coords, radius):
+    """Candidate pairs for the locality constraint: locations within ``radius``.
+
+    ``coords`` has shape (n_locations, n_dims). Returns a boolean matrix whose
+    (i, j) element is True if ``0 < ||coords_i - coords_j|| <= radius``.
+    """
+    coords = np.asarray(coords, dtype=float)
+    if coords.ndim == 1:
+        coords = coords[:, np.newaxis]
+    D = np.linalg.norm(coords[:, np.newaxis] - coords[np.newaxis], axis=2)
+    return (D > 0) & (D <= radius * (1 + 1e-9))
+
+
+def _local_quasi_ml(R, A_ica, candidate_mask):
+    """Quasi-ML of A restricted to ``candidate_mask`` (locality constraint).
+
+    Started from zero and from the ICA estimate (restricted to the candidates
+    and clipped into the box ``|a_ij| <= 1``); the fit with the larger
+    quasi-likelihood among those that do not reach the box is returned. As
+    the ICA estimate is only a starting value, a failure of the unconstrained
+    ICA (too few samples for the number of locations) does not matter here.
+    If both fits reach the box, which contradicts Assumption 3, a zero matrix
+    is returned with a warning.
+    """
+    P = R.shape[1]
+    M = np.asarray(candidate_mask, dtype=bool)
+    if M.shape != (P, P):
+        raise ValueError(f"candidate_mask must have shape ({P}, {P}).")
+    M = M & ~np.eye(P, dtype=bool)
+    best = None
+    for A_init in (np.zeros((P, P)), np.clip(A_ica * M, -0.99, 0.99)):
+        E0 = R - R @ A_init.T
+        sub_gaussian = np.mean((E0 / E0.std(0)) ** 4) - 3 < 0
+        A, nll = _quasi_ml(R, M, A_init, sub_gaussian, maxiter=2000)
+        if np.abs(A).max() < 1 - 1e-6 and (best is None or nll < best[1]):
+            best = (A, nll)
+    if best is None:
+        warnings.warn("The quasi-ML fit restricted to the candidates violates the diagonal dominance "
+                      "(Assumption 3); the estimate is set to zero. More samples are needed.")
+        return np.zeros((P, P))
+    return best[0]
 
 
 def _prune(A, prune_threshold="auto", R=None, random_state=None):
@@ -672,7 +736,8 @@ def _independence_rejection(E, alpha=0.05, max_samples=500, random_state=None):
 
 
 def diagnose(Y, X, residualize=True, ridge_alpha=0.0, prune_threshold="bic",
-             alpha=0.05, max_samples=500, n_bootstrap=None, random_state=None):
+             alpha=0.05, max_samples=500, n_bootstrap=None, random_state=None,
+             candidate_mask=None):
     """Diagnostics for the acyclicity and the independence assumptions.
 
     Step 1 is run with both estimators. The acyclicity index is computed from
@@ -712,7 +777,8 @@ def diagnose(Y, X, residualize=True, ridge_alpha=0.0, prune_threshold="bic",
 
     def _kappas(R_, seed):
         dag_ = FastDirectLiNGAM(random_state=seed).fit(R_)
-        A_raw = _ica_adjacency(R_, prune_threshold=None, random_state=seed)
+        A_raw = _ica_adjacency(R_, prune_threshold=None, random_state=seed,
+                               candidate_mask=candidate_mask)
         A_ica_ = _prune(A_raw, prune_threshold, R=R_)
         return dag_, A_ica_, (acyclicity_index(A_ica_, dag_.causal_order_),
                               acyclicity_index(A_raw, dag_.causal_order_))

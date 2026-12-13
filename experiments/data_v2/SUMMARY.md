@@ -202,36 +202,36 @@ beta is on the original scale (true beta ~ N(0, 10^2)).
 
 ### Relative error of rho W
 
-| X | type | CASSPAR-DAG | CASSPAR-ICA | CASSPAR-v0.1 |
-|---|---|---|---|---|
-| X independent over locations | Type 1 | 0.03 | 0.02 | 0.03 |
-| X independent over locations | Type 2 | 0.02 | 0.02 | 0.02 |
-| X independent over locations | Type 3 | 0.98 | 0.08 | 1.00 |
-| X spatially dependent | Type 1 | 0.03 | 0.02 | 3.02 |
-| X spatially dependent | Type 2 | 0.02 | 0.02 | 2.45 |
-| X spatially dependent | Type 3 | 0.98 | 0.08 | 4.71 |
+| X | type | CASSPAR-DAG | CASSPAR-ICA | CASSPAR-ICA-local | CASSPAR-v0.1 |
+|---|---|---|---|---|---|
+| X independent over locations | Type 1 | 0.03 | 0.02 | 0.02 | 0.03 |
+| X independent over locations | Type 2 | 0.02 | 0.02 | 0.02 | 0.02 |
+| X independent over locations | Type 3 | 0.98 | 0.08 | 0.08 | 1.00 |
+| X spatially dependent | Type 1 | 0.03 | 0.02 | 0.02 | 3.02 |
+| X spatially dependent | Type 2 | 0.02 | 0.02 | 0.02 | 2.45 |
+| X spatially dependent | Type 3 | 0.98 | 0.08 | 0.08 | 4.71 |
 
 ### MAE of beta
 
-| X | type | CASSPAR-DAG | CASSPAR-ICA | CASSPAR-v0.1 | LR | LiNGAM |
-|---|---|---|---|---|---|---|
-| X independent over locations | Type 1 | 0.002 | 0.002 | 0.003 | 0.024 | 0.024 |
-| X independent over locations | Type 2 | 0.002 | 0.004 | 0.002 | 0.028 | 0.028 |
-| X independent over locations | Type 3 | 0.573 | 0.004 | 0.562 | 1.245 | 1.245 |
-| X spatially dependent | Type 1 | 0.004 | 0.003 | 4.306 | 7.234 | 7.456 |
-| X spatially dependent | Type 2 | 0.003 | 0.011 | 1.981 | 5.762 | 7.422 |
-| X spatially dependent | Type 3 | 6.133 | 0.024 | 7.783 | 13.280 | 8.850 |
+| X | type | CASSPAR-DAG | CASSPAR-ICA | CASSPAR-ICA-local | CASSPAR-v0.1 | LR | LiNGAM |
+|---|---|---|---|---|---|---|---|
+| X independent over locations | Type 1 | 0.002 | 0.002 | 0.002 | 0.003 | 0.024 | 0.024 |
+| X independent over locations | Type 2 | 0.002 | 0.004 | 0.004 | 0.002 | 0.028 | 0.028 |
+| X independent over locations | Type 3 | 0.573 | 0.004 | 0.004 | 0.562 | 1.245 | 1.245 |
+| X spatially dependent | Type 1 | 0.004 | 0.003 | 0.003 | 4.306 | 7.234 | 7.456 |
+| X spatially dependent | Type 2 | 0.003 | 0.011 | 0.010 | 1.981 | 5.762 | 7.422 |
+| X spatially dependent | Type 3 | 6.133 | 0.024 | 0.019 | 7.783 | 13.280 | 8.850 |
 
 ### Estimated rho (true: 0.7)
 
-| X | type | CASSPAR-DAG | CASSPAR-ICA | CASSPAR-v0.1 |
-|---|---|---|---|---|
-| X independent over locations | Type 1 | 0.700 | 0.700 | 0.700 |
-| X independent over locations | Type 2 | 0.700 | 0.697 | 0.700 |
-| X independent over locations | Type 3 | 0.471 | 0.699 | 0.459 |
-| X spatially dependent | Type 1 | 0.700 | 0.700 | 0.232 |
-| X spatially dependent | Type 2 | 0.700 | 0.699 | 0.272 |
-| X spatially dependent | Type 3 | 0.407 | 0.699 | 0.279 |
+| X | type | CASSPAR-DAG | CASSPAR-ICA | CASSPAR-ICA-local | CASSPAR-v0.1 |
+|---|---|---|---|---|---|
+| X independent over locations | Type 1 | 0.700 | 0.700 | 0.700 | 0.700 |
+| X independent over locations | Type 2 | 0.700 | 0.697 | 0.699 | 0.700 |
+| X independent over locations | Type 3 | 0.471 | 0.699 | 0.698 | 0.459 |
+| X spatially dependent | Type 1 | 0.700 | 0.700 | 0.700 | 0.232 |
+| X spatially dependent | Type 2 | 0.700 | 0.699 | 0.700 | 0.272 |
+| X spatially dependent | Type 3 | 0.407 | 0.699 | 0.699 | 0.279 |
 
 ## 3. Diagnostics (P = 25, X spatially dependent, 200 seeds)
 

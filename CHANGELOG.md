@@ -2,6 +2,12 @@
 
 ## 0.2.0 (revision of the paper)
 
+### Locality constraint of CASSPAR-ICA
+
+- New option `candidate_mask` of `CASSPAR` and `diagnose` (and helper `neighbor_mask(coords, radius)`): rho W may be nonzero only for the candidate pairs. rho W is estimated by quasi-ML restricted to the candidates, started from zero and from the ICA estimate (the better admissible fit is kept), and the support is then selected by BIC within the candidates. The ICA estimate is only a starting value, so the failure check is not applied. Default None (unchanged behavior).
+- Experiments: variant `CASSPAR-ICA-local` (radius 2 grid units; true neighbors within sqrt 2), added to the revision and large_t grids by `add_local.py` (200 seeds). Medians with spatially dependent covariates: P = 49, T = 1000: relative error 0.08 / 0.07 / 0.65 for Types 1-3 (CASSPAR-ICA: 1.00, failed); Type 3, P = 25: 0.45 / 0.22 for T = 1000 / 2000 (0.59 / 0.26); P = 49, T = 2000: 0.30 (0.47). No useful estimate with T = 400 and P >= 25. MAE of beta for Type 2 increases slightly (P = 25, T = 1000: 0.044 vs 0.017).
+- An exploratory check showed that removing the failure check of the unconstrained ICA does not help (most estimates still end at zero through the box constraint; the others are mostly worse than zero).
+
 ### Support selection of CASSPAR-ICA
 - `prune_threshold` now defaults to `"bic"`: the support of the ICA estimate is chosen by BIC along a threshold path, each candidate support being refitted by quasi-maximum likelihood of the ICA model (`_prune_ebic`, `_quasi_ml`). The MAD threshold (`"auto"`) assumed that more than half of the off-diagonal elements are zero and removed every element of a dense W (e.g. Type 3 with P = 9). If more than 10% of the rows of the ICA estimate contain an element with |a_ij| >= 1, which contradicts the diagonal dominance, ICA is regarded as having failed and the estimate is set to zero with a warning. `diagnose` uses the same rule.
 - The quasi-ML refit is bounded to |a_ij| <= 1 (implied by Assumption 3). Without the bound, the unit-diagonal parametrization let a row of A grow without limit, and 2.3% of the runs of the revision grid (mostly Type 3 with P = 9) gave diverged estimates (relative error > 3). A support whose fit reaches the bound is not selected; if none remains, the estimate is set to zero with a warning.
