@@ -83,6 +83,8 @@ class CASSPAR:
         n_splits=None,
         prune_threshold="bic",
         row_standardize=True,
+        normalization=None,
+        max_violation=0.1,
         spectral_norm_normalize=False,
         n_bootstrap=None,
         n_jobs=None,
@@ -125,7 +127,32 @@ class CASSPAR:
             half of them are zero, and removes everything otherwise). A float
             is used as the threshold; None disables pruning.
         row_standardize : bool, optional (default=True)
-            Whether to row-standardize the W estimated in Step 1.
+            Whether to row-standardize the W estimated in Step 1. Ignored when
+            ``normalization`` is given.
+        max_violation : float or None, optional (default=0.1)
+            Failure check of CASSPAR-ICA without the locality constraint: if
+            more than this proportion of the rows of the ICA estimate contain
+            an element with ``|a_ij| >= 1`` (which contradicts Assumption 3),
+            ICA is regarded as having failed and the estimate is set to zero.
+            None disables the check (the BIC refit under ``|a_ij| <= 1`` still
+            applies).
+        normalization : {"auto", "row", "max_row", "none"}, optional (default=None)
+            How ``rho W`` estimated in Step 1 is split into ``rho`` and ``W``.
+            ``"row"``: each row is divided by its sum (the conventional SAR
+            normalization; it imposes that all nonzero rows of ``rho W`` have
+            the same sum and distorts structures whose rows differ in total
+            weight, e.g. a location that receives many edges). ``"max_row"``:
+            ``W`` is ``rho W`` divided by its largest absolute row sum, so that
+            the largest absolute row sum of ``W`` is one and the relative sizes
+            of the rows are kept; Assumption 3 then reads ``|rho| < 1``. When the
+            true ``W`` is nonnegative and row-standardized, both give the same
+            limit. ``"auto"``: step 2 is run with both, and the one whose
+            structural residual ``y - rho W y - X beta`` has the smaller mean
+            square on the samples used for the fit is adopted (both have the
+            same number of step-2 parameters); the choice is stored in
+            ``normalization_``. ``"none"``: ``rho W`` is used as it is. None
+            follows ``row_standardize`` (``"auto"`` if True, ``"none"``
+            otherwise; the default is therefore ``"auto"``).
         spectral_norm_normalize : bool, optional (default=False)
             Whether to divide the W estimated in Step 1 by its largest singular
             value after the row-standardization. With the default (False), W is
@@ -179,6 +206,14 @@ class CASSPAR:
         self._n_splits = n_splits
         self._prune_threshold = prune_threshold
         self._row_standardize = row_standardize
+        if normalization is None:
+            normalization = "auto" if row_standardize else "none"
+        if normalization not in ("auto", "row", "max_row", "none"):
+            raise ValueError('normalization must be "auto", "row", "max_row" or "none".')
+        self._normalization = normalization
+        self._max_violation = 1.0 if max_violation is None else float(max_violation)
+        self._normalization_used = None
+        self._normalization_scores = None
         self._spectral_norm_normalize = spectral_norm_normalize
         self._n_bootstrap = n_bootstrap
         self._n_jobs = n_jobs
@@ -226,7 +261,19 @@ class CASSPAR:
 
         # Step 1: estimate rho W from all samples
         causal_order, adjacency_matrix, bootstrap_adjacency_matrices = self._estimate_adjacency(Y, X)
-        W = self._normalize(adjacency_matrix)
+        if self._normalization == "auto":
+            scores = {}
+            for kind in ("row", "max_row"):
+                W_k = self._normalize(adjacency_matrix, kind)
+                coef_k, rho_k, icpt_k = _two_stage_least_squares(Y, X, W_k, n_lags=self._n_lags)
+                scores[kind] = _structural_mse(Y, X, W_k, coef_k, rho_k, icpt_k)
+            # ties (e.g. a zero estimate, or W already normalized both ways) keep the SAR convention
+            norm = "max_row" if scores["max_row"] < scores["row"] * (1 - 1e-9) else "row"
+            self._normalization_scores = scores
+        else:
+            norm = self._normalization
+        self._normalization_used = norm
+        W = self._normalize(adjacency_matrix, norm)
 
         # Step 2: estimate rho, beta and alpha by 2SLS (with sample splitting)
         if self._n_splits is None or self._n_splits <= 1:
@@ -237,7 +284,7 @@ class CASSPAR:
             for train_idx, test_idx in splitter.split(Y):
                 _, A_fold, _ = self._estimate_adjacency(Y[train_idx], X[train_idx])
                 folds.append(test_idx)
-                W_folds.append(self._normalize(A_fold))
+                W_folds.append(self._normalize(A_fold, norm))
             coef, rho, intercept = _two_stage_least_squares(
                 Y, X, W_folds, n_lags=self._n_lags, folds=folds
             )
@@ -316,12 +363,15 @@ class CASSPAR:
                 return None, np.zeros((R.shape[1], R.shape[1]))
             return None, sel["adjacency"]
         return None, _ica_adjacency(R, prune_threshold=self._prune_threshold, random_state=seed,
-                                    candidate_mask=mask)
+                                    candidate_mask=mask, max_violation=self._max_violation)
 
-    def _normalize(self, adjacency_matrix):
+    def _normalize(self, adjacency_matrix, kind=None):
+        kind = self._normalization if kind is None else kind
         W = adjacency_matrix
-        if self._row_standardize:
+        if kind == "row":
             W = _row_standardize(W)
+        elif kind == "max_row":
+            W = _max_row_normalize(W)
         if self._spectral_norm_normalize:
             W = _spectral_norm_normalize(W)
         return W
@@ -352,6 +402,16 @@ class CASSPAR:
         return self._causal_order
 
     @property
+    def normalization_(self):
+        """Normalization of rho W used in step 2 (``"row"``, ``"max_row"`` or ``"none"``)."""
+        return self._normalization_used
+
+    @property
+    def normalization_scores_(self):
+        """Mean square of the structural residual for each normalization (``normalization="auto"``)."""
+        return self._normalization_scores
+
+    @property
     def locality_radius_(self):
         """Radius chosen by cross-validation (``candidate_mask="auto"``; None if no radius was feasible)."""
         return self._locality_radius
@@ -380,8 +440,8 @@ class CASSPAR:
         Returns
         -------
         spatial_weight_matrix_ : array-like, shape (n_locations, n_locations)
-            ``adjacency_matrix_`` after row-standardization and normalization
-            by its largest singular value (if enabled).
+            ``adjacency_matrix_`` after the normalization (``normalization``)
+            and, if enabled, the division by its largest singular value.
         """
         return self._spatial_weight_matrix
 
@@ -433,6 +493,19 @@ def _row_standardize(W):
     row_sums = W.sum(axis=1)
     row_sums[row_sums == 0] = 1
     return W / row_sums[:, np.newaxis]
+
+
+def _structural_mse(Y, X, W, coef, rho, intercept):
+    """Mean square of the structural residual y - rho W y - X beta - alpha of the SAR model."""
+    resid = Y - rho * np.einsum("pq,nq->np", W, Y) - X @ np.asarray(coef) - intercept
+    return float(np.mean(resid ** 2))
+
+
+def _max_row_normalize(W):
+    """Divide W by its largest absolute row sum (a zero matrix is left unchanged)."""
+    W = np.array(W, dtype=float)
+    m = np.abs(W).sum(axis=1).max() if W.size else 0.0
+    return W / m if m > 0 else W
 
 
 def _spectral_norm_normalize(W, eps=1e-12):
@@ -536,7 +609,7 @@ def _residualize(Y, X, ridge_alpha=0.0):
 
 
 def _ica_adjacency(R, prune_threshold="auto", random_state=None, max_iter=5000, tol=1e-7,
-                   candidate_mask=None):
+                   candidate_mask=None, max_violation=0.1):
     """Estimate ``A = rho W`` of ``r = A r + eps`` without assuming acyclicity.
 
     ICA gives an unmixing matrix U (``eps = U r``) that estimates ``I - A`` up
@@ -567,7 +640,7 @@ def _ica_adjacency(R, prune_threshold="auto", random_state=None, max_iter=5000, 
         A = _local_quasi_ml(R, A, candidate_mask)
         if not np.any(A):
             return A
-    return _prune(A, prune_threshold, R=R, random_state=random_state)
+    return _prune(A, prune_threshold, R=R, random_state=random_state, max_violation=max_violation)
 
 
 def neighbor_mask(coords, radius):
@@ -701,7 +774,7 @@ def select_radius(R, coords, cv_folds=3, samples_per_candidate=50.0, max_radii=5
     return {"radius": best, "scores": mean, "adjacency": A}
 
 
-def _prune(A, prune_threshold="auto", R=None, random_state=None):
+def _prune(A, prune_threshold="auto", R=None, random_state=None, max_violation=0.1):
     """Set small elements of the ICA estimate to zero.
 
     ``"auto"``: threshold ``3 x 1.4826 x MAD`` of the off-diagonal elements
@@ -715,7 +788,7 @@ def _prune(A, prune_threshold="auto", R=None, random_state=None):
     if isinstance(prune_threshold, str) and prune_threshold == "bic":
         if R is None:
             raise ValueError('prune_threshold="bic" needs the residuals R.')
-        return _prune_ebic(A, R)
+        return _prune_ebic(A, R, max_violation=max_violation)
     if isinstance(prune_threshold, str) and prune_threshold == "auto":
         off = A[~np.eye(A.shape[0], dtype=bool)]
         mad = np.median(np.abs(off - np.median(off)))

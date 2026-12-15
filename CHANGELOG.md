@@ -2,6 +2,12 @@
 
 ## 0.2.0 (revision of the paper)
 
+### Normalization of rho W (following the discussion with R. Tanaka, 2026-12-15)
+
+- New option `normalization` of `CASSPAR`: `"row"` (row-standardization, the SAR convention), `"max_row"` (divide rho W by its largest absolute row sum, so that the largest absolute row sum of W is one and Assumption 3 reads |rho| < 1; keeps the relative sizes of the rows), `"auto"` (default: step 2 is run with both, and the one with the smaller mean square of the structural residual y - rho W y - X beta - alpha on the fitted samples is adopted; ties, e.g. a zero estimate, keep `"row"`), `"none"`. The choice is in `normalization_`, the residuals in `normalization_scores_`. Motivation: in the injection-molding data, a location that receives many edges is weakened by the row-standardization.
+- Exploratory study (`experiments/normalization/norm_study.py`, 20 seeds, spatially dependent covariates): with a structure whose rows differ in total weight (Type 4: chain with row sum 0.4 plus a hub with row sum 1), `max_row` reduced the MAE of beta from 0.162 to 0.021 (P = 25, T = 2000, CASSPAR-ICA); with the row-standardized Types 1-3, `row` was better (e.g. Type 1, P = 25, T = 1000, CASSPAR-DAG: 0.016 vs 0.086). The structural-residual criterion chose the normalization with the smaller beta error in every case without a tie (ties: ICA failed, both estimates zero).
+- New option `max_violation` (default 0.1; None disables) for the failure check of CASSPAR-ICA without the locality constraint.
+
 ### Locality constraint of CASSPAR-ICA
 
 - New option `candidate_mask` of `CASSPAR` and `diagnose` (and helper `neighbor_mask(coords, radius)`): rho W may be nonzero only for the candidate pairs. rho W is estimated by quasi-ML restricted to the candidates, started from zero and from the ICA estimate (the better admissible fit is kept), and the support is then selected by BIC within the candidates. The ICA estimate is only a starting value, so the failure check is not applied. Default None (unchanged behavior).

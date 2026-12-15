@@ -106,6 +106,8 @@ The model has a common intercept, and non-centered data are handled. If the mean
 | `row_standardize` | True | Row-standardize the estimate of $\rho W$ to obtain $\widehat W$ |
 | `spectral_norm_normalize` | False | Also divide $\widehat W$ by its largest singular value (version 0.1) |
 | `prune_threshold` | `"bic"` | Support selection of the ICA estimate (`"bic"`: BIC with quasi-ML refits; `"auto"`: threshold $3 \times 1.4826 \times$ MAD of version 0.2.0, which assumes that more than half of the elements are zero) |
+| `normalization` | "auto" | How rho W is split into rho and W: `"row"` (row-standardization), `"max_row"` (divide by the largest absolute row sum; keeps rows that receive many edges), `"auto"` (the one with the smaller structural residual in step 2) |
+| `max_violation` | 0.1 | Failure check of CASSPAR-ICA (proportion of rows of the ICA estimate with an element of absolute value at least 1); None disables it |
 | `candidate_mask` | None | Locality constraint of CASSPAR-ICA: boolean matrix of the pairs $(i, j)$ for which $\rho w_{ij}$ may be nonzero (see `neighbor_mask`), or `"auto"` (radius by cross-validation; needs `coords`) |
 | `coords`, `cv_folds`, `samples_per_candidate`, `max_radii` | None, 3, 50, 5 | Settings of `candidate_mask="auto"` |
 | `n_lags` | 10 | Maximum power $L$ of $\widehat{W}$ in the instruments |
