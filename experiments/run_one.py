@@ -55,12 +55,13 @@ LOCAL_RADIUS = 2.0
 
 
 def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
-            n_lags=10, x_spatial=0.0, n_splits=None, diagnostics=False, only=None, return_arrays=False):
+            n_lags=10, x_spatial=0.0, n_splits=None, diagnostics=False, only=None, return_arrays=False,
+            save_A=None):
     """Run one condition with one seed.
 
     Parameters
     ----------
-    W_type : {"point", "column", "queen"}
+    W_type : {"point", "column", "queen", "hub"}
         Spatial structure (Type 1, 2, 3).
     P : int
         Number of locations (a square number).
@@ -132,7 +133,7 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
     off_diag = ~np.eye(P, dtype=bool)
     norm_A = np.linalg.norm(A_true[off_diag])
     result = {"W_type": W_type, "P": P, "T": T, "seed": seed, "x_spatial": x_spatial}
-    arrays = {}
+    arrays, A_arrays = {}, {}
     for m, kwargs in CASSPAR_VARIANTS.items():
         if (only is not None and m not in only) or (only is None and m in ON_REQUEST):
             continue
@@ -164,6 +165,12 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
         elif m != "CASSPAR-v0.1":
             result[f"rho_hat_{m}_nosplit"] = model.rho_
         arrays[m] = W_hat
+        result[f"norm_{m}"] = model.normalization_
+        if model.normalization_scores_:
+            result[f"normscore_row_{m}"] = model.normalization_scores_["row"]
+            result[f"normscore_max_row_{m}"] = model.normalization_scores_["max_row"]
+        if save_A is not None:
+            A_arrays[m] = np.asarray(A_hat, dtype=np.float32)
         if m == "CASSPAR-ICA-cv":
             result[f"radius_{m}"] = model.locality_radius_
 
@@ -180,6 +187,12 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
             result.update({k: float(v) for k, v in d.items() if np.isscalar(v) and not isinstance(v, str)})
         except ValueError as exc:
             result["error_diagnostics"] = str(exc)
+
+    if save_A is not None and A_arrays:  # phase-1 estimates, so that phase 2 can be redone cheaply
+        from pathlib import Path
+        Path(save_A).mkdir(parents=True, exist_ok=True)
+        tag = f"{W_type}_P{P}_T{T}_seed{seed}_xs{x_spatial}" + (f"_V{n_splits}" if n_splits else "")
+        np.savez_compressed(Path(save_A) / f"{tag}__{'_'.join(sorted(A_arrays))}.npz", **A_arrays)
 
     if return_arrays:
         result.update(W_true=W_true, W_hat=arrays, beta_true=beta,

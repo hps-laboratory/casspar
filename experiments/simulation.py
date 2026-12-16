@@ -6,8 +6,9 @@ A P = n x n grid of locations. For t = 1, ..., T:
 
 where
 
-* W is one of three spatial structures (``W_TYPES``), row-standardized and
-  divided by its largest singular value,
+* W is one of four spatial structures (``W_TYPES``); Types 1-3 are nonnegative and
+  row-standardized, Type 4 (``"hub"``) is nonnegative with the largest row sum one
+  but rows of different sums (a location that receives many edges),
 * each row X_{t,i} (K covariates) follows a linear non-Gaussian acyclic
   model X = B_X X + e with a random DAG B_X and uniform e; with
   ``x_spatial > 0`` each covariate is additionally smoothed over the grid
@@ -21,13 +22,14 @@ import numpy as np
 from scipy.linalg import eigvals, inv
 from scipy.spatial.distance import cdist
 
-# Type 1 / Type 2 / Type 3 in the paper
-W_TYPES = ("point", "column", "queen")
-W_TYPE_LABELS = {"point": "Type 1", "column": "Type 2", "queen": "Type 3"}
+# Type 1 / Type 2 / Type 3 / Type 4 in the paper
+W_TYPES = ("point", "column", "queen", "hub")
+W_TYPE_LABELS = {"point": "Type 1", "column": "Type 2", "queen": "Type 3", "hub": "Type 4"}
 W_TYPE_TITLES = {
     "point": "Type 1: Spread from center",
     "column": "Type 2: Flow from left to right",
     "queen": "Type 3: Queen adjacency(8-directional adjacency)",
+    "hub": "Type 4: Flow from left to right and a hub at the lower left",
 }
 
 
@@ -116,6 +118,28 @@ def _W_queen(n):
     return row_standardize(W)
 
 
+def _W_hub(n, chain=0.4, radius=2.5):
+    """Type 4: left-to-right flow (row sum ``chain``) and a hub at the lower-left corner that
+    receives equal edges from all locations within ``radius`` (row sum one).
+
+    W is nonnegative and its largest row sum is one, but it is not row-standardized: the rows
+    differ in their sums, as in a location where an effect concentrates. The hub and its right
+    neighbor form a two-cycle, so the structure is not a DAG.
+    """
+    P = n * n
+    idx = lambda r, c: r * n + c
+    W = np.zeros((P, P))
+    for r in range(n):
+        for c in range(1, n):
+            W[idx(r, c), idx(r, c - 1)] = chain
+    h = idx(n - 1, 0)
+    coords = np.array([(r, c) for r in range(n) for c in range(n)], dtype=float)
+    d = np.linalg.norm(coords - coords[h], axis=1)
+    parents = np.where((d > 0) & (d <= radius))[0]
+    W[h, parents] = 1.0 / len(parents)
+    return W
+
+
 def _stabilize(W):
     """Scale W so that its spectral radius is below 1."""
     rho_spec = max(abs(eigvals(W)))
@@ -146,6 +170,8 @@ def make_W(cfg: SimulationConfig):
         W = _W_column(n, cfg.range_dist, cfg.peak_idx, cfg.rho)
     elif cfg.W_type == "queen":
         W = _W_queen(n)
+    elif cfg.W_type == "hub":
+        return _W_hub(n)  # not row-standardized by design
     else:
         raise ValueError(f"Unknown W_type: {cfg.W_type}")
     return row_standardize(W)

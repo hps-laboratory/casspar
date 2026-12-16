@@ -62,7 +62,7 @@ def plot_W_heatmap(W, ax, vmax=0.5):
 
 
 def plot_W_types(Ws, kind="heatmap", titles=False):
-    """Three panels (Type 1, 2, 3) of W.
+    """One panel per spatial structure (Types 1-4) of W.
 
     Parameters
     ----------
@@ -72,7 +72,7 @@ def plot_W_types(Ws, kind="heatmap", titles=False):
     titles : bool
         Whether to show the titles of the spatial structures.
     """
-    fig, axes = plt.subplots(1, 3, figsize=(18, 4))
+    fig, axes = plt.subplots(1, len(W_TYPES), figsize=(6 * len(W_TYPES), 4))
     for ax, W_type in zip(axes, W_TYPES):
         if kind == "arrows":
             plot_W_arrows(Ws[W_type], ax)

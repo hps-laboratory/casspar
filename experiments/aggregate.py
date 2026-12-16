@@ -37,6 +37,7 @@ METRICS = {
     "relerr_rhoW.csv": ("rhoW_relerr", _CASSPAR),
     "rho_hat.csv": ("rho_hat", _CASSPAR + tuple(f"{m}_nosplit" for m in _NEW)),
     "mae_y.csv": ("y_MAE", METHODS),
+    "max_row_chosen.csv": ("maxrow", _CASSPAR),  # share of runs in which the max-row-sum normalization was chosen
     "diagnostics.csv": ("", ("kappa", "kappa_unpruned", "n_nonzero_ica", "kappa_undefined", "dag_chosen",
                              "indep_dag", "indep_ica", "indep_holm_dag", "indep_holm_ica")),
 }
@@ -80,6 +81,9 @@ def aggregate_results(results_dir, out_dir=None):
     if "kappa" in df:  # decision rule of the paper: CASSPAR-DAG if kappa < 0.05 (undefined if kappa is NaN)
         df = df.assign(kappa_undefined=df["kappa"].isna().astype(float),
                        dag_chosen=np.where(df["kappa"].isna(), np.nan, (df["kappa"] < 0.05).astype(float)))
+    for m in _CASSPAR:  # normalization chosen in phase 2 ("row" / "max_row") -> indicator
+        if f"norm_{m}" in df:
+            df[f"maxrow_{m}"] = np.where(df[f"norm_{m}"].isna(), np.nan, (df[f"norm_{m}"] == "max_row").astype(float))
     for fname, (prefix, methods) in METRICS.items():
         table = aggregate(df, prefix, methods)
         if len(table):

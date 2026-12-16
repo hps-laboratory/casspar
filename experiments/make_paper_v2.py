@@ -26,7 +26,8 @@ from simulation import W_TYPES  # noqa: E402
 
 warnings.filterwarnings("ignore")
 HERE = Path(__file__).resolve().parent
-DATA, OUT = HERE / "data_v2", HERE / "paper_v2"
+DATA, OUT = HERE / "data_v3", HERE / "paper_v3"  # v3: normalization chosen in phase 2, Type 4 added
+TYPES = tuple(plotting.W_TYPE_LABELS[w] for w in W_TYPES)
 CASSPAR = ["CASSPAR-v0.1", "CASSPAR-DAG", "CASSPAR-ICA"]
 LABEL = {"CASSPAR-v0.1": "CASSPAR-naive",  # in the paper: DirectLiNGAM applied directly to y
          "CASSPAR-ICA-cv": "CASSPAR-ICA (local)"}  # locality radius chosen by cross-validation
@@ -89,6 +90,21 @@ def single_runs():
     pd.DataFrame(rows).to_csv(OUT / "single_run_relerr.csv", index=False)
 
 
+def true_W():
+    """Fig. 4(a): spatial structures (arrows, top) and their W (heatmaps, bottom) for P = 49."""
+    import simulation as sim
+    plotting.use_paper_style()
+    Ws = {w: sim.make_W(sim.SimulationConfig(grid_size=7, W_type=w)) for w in W_TYPES}
+    fig, axes = plt.subplots(2, len(W_TYPES), figsize=(4.2 * len(W_TYPES), 8.4))
+    for c, w in enumerate(W_TYPES):
+        plotting.plot_W_arrows(Ws[w], axes[0, c])
+        axes[0, c].set_title(plotting.W_TYPE_LABELS[w])
+        plotting.plot_W_heatmap(Ws[w], axes[1, c])
+    fig.tight_layout()
+    fig.savefig(OUT / "W_true.pdf", bbox_inches="tight")
+    plt.close(fig)
+
+
 def _fmt(v, d=3):
     return f"{v:.{d}f}"
 
@@ -112,7 +128,7 @@ def tables():
         b = pd.read_csv(DATA / "splitting" / "mae_beta.csv")
         r = pd.read_csv(DATA / "splitting" / "rho_hat.csv")
         for xs in (0.0, 1.5):
-            for tp in ("Type 1", "Type 2", "Type 3"):
+            for tp in TYPES:
                 for T in (1000, 2000):
                     def g(df, m):
                         q = df[(df.x_spatial == xs) & (df.P == 49) & (df.type == tp) & (df["T"] == T) & (df.method == m)]
@@ -128,7 +144,7 @@ def tables():
     bl = pd.read_csv(DATA / "large_t" / "mae_beta.csv")
     lines = []
     for xs, name in ((0.0, "Independent"), (1.5, "Spatially dependent")):
-        for i, tp in enumerate(("Type 1", "Type 2", "Type 3")):
+        for i, tp in enumerate(TYPES):
             def g(df, m):
                 q = df[(df.x_spatial == xs) & (df.type == tp) & (df.method == m)]
                 return float(q["median"].iloc[0])
@@ -142,6 +158,7 @@ def tables():
 
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
+    true_W()
     tables()
     figures()
     single_runs()

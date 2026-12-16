@@ -2,6 +2,12 @@
 
 ## 0.2.0 (revision of the paper)
 
+### Type 4 and recomputation with `normalization="auto"`
+
+- New spatial structure Type 4 (`W_type="hub"`) in `simulation.py`: flow from left to right with weight 0.4 plus a hub at the lower-left corner that receives equal weights (sum one) from all locations within distance 2.5; cyclic (two-cycle between the hub and its right neighbor) and not row-standardized (largest row sum one).
+- All grids recomputed with `normalization="auto"` and Types 1-4 (`run_norm.py`, `merge_norm.py`; aggregates in `data_v3/`, figures and tables in `paper_v3/`). `run_one` records the chosen normalization (`norm_<method>`) and both structural residuals, and saves the Step-1 estimates (`save_A`); `phase2_both.py` recomputes Step 2 with both normalizations and `compare_normalization.py` summarizes them (`data_v3/revision/normalization_compare.csv`). Diagnostics: only Type 4 recomputed (independent of the normalization). Splitting grid: 50 seeds.
+- Findings: Type 4 with spatially dependent covariates, P = 25 / 49, T = 2000: MAE of beta of CASSPAR-ICA 0.030 / 0.058 with auto vs 0.141 / 0.233 with row-standardization. The auto choice is unreliable when the two normalizations are close (34-100% correct with independent covariates, negligible loss) and with few samples (Type 4, P = 49, T = 1000, CASSPAR-ICA-cv: 0.113 vs 0.087 with row). kappa < 0.05 chose CASSPAR-DAG for the cyclic Type 4 in all data sets (kappa <= 0.022).
+
 ### Normalization of rho W (following the discussion with R. Tanaka, 2026-12-15)
 
 - New option `normalization` of `CASSPAR`: `"row"` (row-standardization, the SAR convention), `"max_row"` (divide rho W by its largest absolute row sum, so that the largest absolute row sum of W is one and Assumption 3 reads |rho| < 1; keeps the relative sizes of the rows), `"auto"` (default: step 2 is run with both, and the one with the smaller mean square of the structural residual y - rho W y - X beta - alpha on the fitted samples is adopted; ties, e.g. a zero estimate, keep `"row"`), `"none"`. The choice is in `normalization_`, the residuals in `normalization_scores_`. Motivation: in the injection-molding data, a location that receives many edges is weakened by the row-standardization.
