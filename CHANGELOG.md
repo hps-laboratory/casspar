@@ -2,6 +2,12 @@
 
 ## 0.2.0 (revision of the paper)
 
+### Validation of the procedure used for the injection-molding data (R. Tanaka, Slack 2026-12-19)
+
+- New options of `CASSPAR`: `bootstrap_aggregate="median_then_prune"` (median of the unpruned bootstrap ICA estimates, then one support selection), `nonnegative=True` (negative elements of the Step-1 estimate set to zero; a sign restriction), `ebic_gamma` (extended BIC). Defaults unchanged. The docstring of `ridge_alpha` now states that a fixed per-sample penalty makes Step 1 inconsistent.
+- `experiments/tanaka_variants.py` compares the variants on the same data sets and ICA fits (Types 1-4, x_spatial 1.5, P = 25 with T = 1000/2000/6000 and P = 49 with T = 1000/2000; 20 seeds, 10 for P = 49, T = 1000). Summary in `data_v3/tanaka_variants.csv`, Supplementary Table S3 (`paper_v3/tab_variants.tex`).
+- Findings: the nonnegativity restriction never increased the error of A (0 of 360 data sets; it is a projection) but increased the beta error for Type 3; the MAD threshold was worse than BIC in all 20 conditions; the bootstrap median improved RE by at most 0.002 and failed when N was not large relative to P (P = 49, T = 2000: RE 0.93-1.00 vs 0.03-0.48); ridge with alpha = 1e-2 biased all conditions with T >= 2000. With P = 49 and T = 1000 (800 training samples, the regime of the injection-molding data) no variant recovered W.
+
 ### Type 4 and recomputation with `normalization="auto"`
 
 - New spatial structure Type 4 (`W_type="hub"`) in `simulation.py`: flow from left to right with weight 0.4 plus a hub at the lower-left corner that receives equal weights (sum one) from all locations within distance 2.5; cyclic (two-cycle between the hub and its right neighbor) and not row-standardized (largest row sum one).

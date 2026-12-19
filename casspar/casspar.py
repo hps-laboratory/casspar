@@ -87,6 +87,9 @@ class CASSPAR:
         max_violation=0.1,
         spectral_norm_normalize=False,
         n_bootstrap=None,
+        bootstrap_aggregate="prune_each",
+        nonnegative=False,
+        ebic_gamma=0.0,
         n_jobs=None,
         random_state=None,
         candidate_mask=None,
@@ -112,7 +115,11 @@ class CASSPAR:
             unless ``ridge_alpha > 0``.
         ridge_alpha : float, optional (default=0.0)
             Ridge penalty (per sample) of the regression used to partial out
-            the covariates.
+            the covariates; the penalty is ``ridge_alpha * n_samples``. A fixed
+            ``ridge_alpha > 0`` leaves part of the covariate effect in the
+            residuals and makes Step 1 inconsistent (Proposition 4(i)); use it
+            only when ``n_samples <= n_locations * n_covariates + 1``, with a
+            value that decreases with ``n_samples`` (e.g. ``c / n_samples``).
         n_splits : int or None, optional (default=None)
             Number of folds of the sample splitting in Step 2. If ``None`` or
             ``<= 1`` (default, ``V = 1`` in the paper), the W estimated from
@@ -162,6 +169,30 @@ class CASSPAR:
             Number of bootstrap samples used to estimate W in Step 1.
             If ``None`` or ``<= 1``, DirectLiNGAM is fitted once to all samples.
             Otherwise, W is the element-wise median of the bootstrap estimates.
+        bootstrap_aggregate : {"prune_each", "median_then_prune"}, optional
+            Only with ``n_bootstrap > 1`` and ``method="ica"``. ``"prune_each"``
+            (default): the support is selected in every bootstrap estimate and
+            the pruned estimates are aggregated by the element-wise median.
+            ``"median_then_prune"``: the unpruned ICA estimates (after the row
+            assignment and the unit-diagonal normalization) are aggregated by
+            the element-wise median first, and the support is then selected
+            once from the median (with ``prune_threshold``; the BIC refit uses
+            all residuals, and the failure check is applied to the median).
+            Consistent if every bootstrap fit is (Proposition 4(vi)), but a
+            bootstrap sample contains only about 63% distinct samples, and in
+            the numerical examples the bootstrap ICA fits were much less
+            accurate than the fit to all samples when ``n_samples`` was not
+            large relative to ``n_locations``; neither aggregation improved on
+            the single fit (experiments/tanaka_variants.py).
+        nonnegative : bool, optional (default=False)
+            If True, negative elements of the Step-1 estimate of ``rho W`` are
+            set to zero. This is a sign restriction: it is consistent only if
+            the true ``rho W`` is nonnegative, and then removes the negative
+            estimation errors that otherwise inflate the absolute row sums
+            (and hence ``rho_`` under ``"max_row"``).
+        ebic_gamma : float, optional (default=0.0)
+            Parameter of the extended BIC for ``prune_threshold="bic"``
+            (0: BIC; larger values select sparser supports).
         n_jobs : int, optional (default=None)
             Number of jobs for the bootstrap estimation of W.
             ``None`` means 1 and ``-1`` means using all processors.
@@ -216,6 +247,11 @@ class CASSPAR:
         self._normalization_scores = None
         self._spectral_norm_normalize = spectral_norm_normalize
         self._n_bootstrap = n_bootstrap
+        if bootstrap_aggregate not in ("prune_each", "median_then_prune"):
+            raise ValueError('bootstrap_aggregate must be "prune_each" or "median_then_prune".')
+        self._bootstrap_aggregate = bootstrap_aggregate
+        self._nonnegative = bool(nonnegative)
+        self._ebic_gamma = float(ebic_gamma)
         self._n_jobs = n_jobs
         self._random_state = random_state
         if isinstance(candidate_mask, str):
@@ -343,11 +379,24 @@ class CASSPAR:
         R = _residualize(Y, X, self._ridge_alpha) if self._residualize else Y
         if self._n_bootstrap is None or self._n_bootstrap <= 1:
             causal_order, adjacency_matrix = self._fit_adjacency(R, self._random_state)
-            return causal_order, adjacency_matrix, None
+            return causal_order, self._sign_restrict(adjacency_matrix), None
+        if self._method == "ica" and self._bootstrap_aggregate == "median_then_prune":
+            if self._candidate_mask is not None:
+                raise ValueError('bootstrap_aggregate="median_then_prune" is not available with candidate_mask.')
+            W_samples = self._bootstrap_W(R, prune=False)
+            A_med = np.median(W_samples, axis=0)
+            A = _prune(A_med, self._prune_threshold, R=R, random_state=self._random_state,
+                       max_violation=self._max_violation, gamma=self._ebic_gamma)
+            return None, self._sign_restrict(A), W_samples
         W_samples = self._bootstrap_W(R)
-        return None, np.median(W_samples, axis=0), W_samples
+        return None, self._sign_restrict(np.median(W_samples, axis=0)), W_samples
 
-    def _fit_adjacency(self, R, seed):
+    def _sign_restrict(self, A):
+        if not self._nonnegative:
+            return A
+        return np.maximum(np.asarray(A, dtype=float), 0.0)
+
+    def _fit_adjacency(self, R, seed, prune=True):
         if self._method == "dag":
             # same result as lingam.DirectLiNGAM(measure="pwling"), vectorized
             model = FastDirectLiNGAM(random_state=seed)
@@ -362,8 +411,9 @@ class CASSPAR:
             if sel["radius"] is None:  # too few samples for any radius
                 return None, np.zeros((R.shape[1], R.shape[1]))
             return None, sel["adjacency"]
-        return None, _ica_adjacency(R, prune_threshold=self._prune_threshold, random_state=seed,
-                                    candidate_mask=mask, max_violation=self._max_violation)
+        return None, _ica_adjacency(R, prune_threshold=self._prune_threshold if prune else None,
+                                    random_state=seed, candidate_mask=mask,
+                                    max_violation=self._max_violation, gamma=self._ebic_gamma)
 
     def _normalize(self, adjacency_matrix, kind=None):
         kind = self._normalization if kind is None else kind
@@ -376,7 +426,7 @@ class CASSPAR:
             W = _spectral_norm_normalize(W)
         return W
 
-    def _bootstrap_W(self, Y):
+    def _bootstrap_W(self, Y, prune=True):
         """Fit Step 1 to bootstrap resamples of Y (or of its residuals) and return the estimates."""
         seeds = np.random.RandomState(self._random_state).randint(
             0, np.iinfo(np.int32).max, size=self._n_bootstrap
@@ -385,7 +435,7 @@ class CASSPAR:
 
         def _fit_one(seed):
             Y_resampled, _ = resample(Y, index, random_state=seed)
-            return self._fit_adjacency(Y_resampled, seed)[1]
+            return self._fit_adjacency(Y_resampled, seed, prune=prune)[1]
 
         W_samples = Parallel(n_jobs=self._n_jobs)(delayed(_fit_one)(seed) for seed in seeds)
         return np.asarray(W_samples)
@@ -609,7 +659,7 @@ def _residualize(Y, X, ridge_alpha=0.0):
 
 
 def _ica_adjacency(R, prune_threshold="auto", random_state=None, max_iter=5000, tol=1e-7,
-                   candidate_mask=None, max_violation=0.1):
+                   candidate_mask=None, max_violation=0.1, gamma=0.0):
     """Estimate ``A = rho W`` of ``r = A r + eps`` without assuming acyclicity.
 
     ICA gives an unmixing matrix U (``eps = U r``) that estimates ``I - A`` up
@@ -640,7 +690,8 @@ def _ica_adjacency(R, prune_threshold="auto", random_state=None, max_iter=5000, 
         A = _local_quasi_ml(R, A, candidate_mask)
         if not np.any(A):
             return A
-    return _prune(A, prune_threshold, R=R, random_state=random_state, max_violation=max_violation)
+    return _prune(A, prune_threshold, R=R, random_state=random_state, max_violation=max_violation,
+                  gamma=gamma)
 
 
 def neighbor_mask(coords, radius):
@@ -774,7 +825,7 @@ def select_radius(R, coords, cv_folds=3, samples_per_candidate=50.0, max_radii=5
     return {"radius": best, "scores": mean, "adjacency": A}
 
 
-def _prune(A, prune_threshold="auto", R=None, random_state=None, max_violation=0.1):
+def _prune(A, prune_threshold="auto", R=None, random_state=None, max_violation=0.1, gamma=0.0):
     """Set small elements of the ICA estimate to zero.
 
     ``"auto"``: threshold ``3 x 1.4826 x MAD`` of the off-diagonal elements
@@ -788,7 +839,7 @@ def _prune(A, prune_threshold="auto", R=None, random_state=None, max_violation=0
     if isinstance(prune_threshold, str) and prune_threshold == "bic":
         if R is None:
             raise ValueError('prune_threshold="bic" needs the residuals R.')
-        return _prune_ebic(A, R, max_violation=max_violation)
+        return _prune_ebic(A, R, gamma=gamma, max_violation=max_violation)
     if isinstance(prune_threshold, str) and prune_threshold == "auto":
         off = A[~np.eye(A.shape[0], dtype=bool)]
         mad = np.median(np.abs(off - np.median(off)))
