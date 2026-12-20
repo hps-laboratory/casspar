@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.0 (2026-12-20): simplified algorithm
+
+One estimator, no options except the coordinates of the locations and the cross-validation settings.
+
+1. Residualization by least squares (needs N > PK + 1).
+2. Quasi-ML of r = A r + e with |a_ij| <= 1, started from A = 0, on the candidate supports M_d (pairs within distance d) and their BIC subsets; the support is chosen by 3-fold blocked cross-validation of the held-out quasi-likelihood.
+3. beta by least squares of (I - A) y on [1, X]. rho = max_i sum_j |a_ij| and W = A / rho are reported.
+
+Removed (git history and `experiments/legacy/casspar_v02.py` keep them): CASSPAR-DAG (DirectLiNGAM + adaptive Lasso), FastICA with the row assignment and unit-diagonal normalization, the failure check (`max_violation`), the acyclicity index kappa and the estimator choice, the HSIC diagnostics (`diagnose`), the MAD threshold, EBIC, ridge residualization, bootstrap aggregation, the nonnegativity restriction, sample splitting, 2SLS with spatial-lag instruments, and the choice between row-standardization and the max-row-sum normalization. The package no longer depends on `lingam` (only the experiments do).
+
+Why (pilot, 10 seeds, spatially dependent covariates, Types 1-4, P = 9-49, T = 400-6000):
+- Starting the quasi-ML from FastICA gave the same median RE as starting from zero in 27 of 28 conditions (the remaining one was better from zero) and took about 5 times longer, so FastICA, the row assignment and the failure check are unnecessary. The bound |a_ij| <= 1 already excludes the permuted ICA solutions (Proposition 1).
+- BIC pruning within M_d helped for the sparse Types 1, 2 and 4 (e.g. Type 2, P = 25, T = 1000: RE 0.077 -> 0.048) but hurt the dense Type 3 (0.246 -> 0.453, true edges of 0.0875 were removed). Letting the cross-validation choose between M_d and its BIC subset took the better of the two in every condition (BIC subset for Types 1, 2, 4; M_d for Type 3).
+- Least squares of (I - A) y on X gave a smaller or similar beta error than 2SLS in most conditions (e.g. Type 3, P = 49, T = 1000: 0.042 vs 0.824) and needs no instruments and no normalization.
+- The new estimator also handles the acyclic Types 1 and 2, so the estimator choice by kappa (which failed for Type 4) is unnecessary.
+
+Full numerical example (`monte_carlo.py --grid revision|large_t`, 200 seeds; aggregates in `experiments/data_v1/`, figures and table in `experiments/paper_v1/`):
+- RE of A is the same with spatially independent and spatially dependent covariates (medians agree to two decimals).
+- Median RE with T = 1000 / 2000: Type 1 P = 49: 0.07 / 0.04; Type 2 P = 49: 0.04 / 0.02; Type 3 P = 25: 0.24 / 0.14, P = 49: 0.39 / 0.19; Type 4 P = 49: 0.19 / 0.11. P = 25, T = 6000: 0.02, 0.01, 0.07, 0.04 (Types 1-4).
+- Median MAE of beta (spatially dependent covariates) 0.015-0.088 for all types and P with T >= 1000; LR and LiNGAM 2.06-15.63, CASSPAR-naive 1.23-11.34.
+- Failure: P = 49, T = 400 (N = 320, PK = 147): A = 0 in 51-99.5% of the repetitions.
+
 ## 0.2.0 (revision of the paper)
 
 ### Validation of the procedure used for the injection-molding data (R. Tanaka, Slack 2026-12-19)

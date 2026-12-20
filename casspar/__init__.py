@@ -2,8 +2,8 @@
 CASSPAR: Causal Structure Search for the Spatial Autoregressive Model.
 """
 
-from .casspar import CASSPAR, acyclicity_index, diagnose, neighbor_mask, select_radius, candidate_radii
+from .casspar import CASSPAR, candidate_radii, neighbor_mask, prune_bic, quasi_ml, residualize, select_support
 
-__all__ = ["CASSPAR", "acyclicity_index", "diagnose", "neighbor_mask", "select_radius", "candidate_radii"]
+__all__ = ["CASSPAR", "candidate_radii", "neighbor_mask", "prune_bic", "quasi_ml", "residualize", "select_support"]
 
-__version__ = "0.2.0"
+__version__ = "1.0.0"
