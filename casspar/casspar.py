@@ -46,7 +46,7 @@ class CASSPAR:
         cross-validation; otherwise, all pairs are candidates.
     cv_folds : int, optional (default=3)
         Number of contiguous blocks of samples in the cross-validation.
-    samples_per_candidate : float, optional (default=50)
+    samples_per_candidate : float, optional (default=12)
         A distance d is tried only if the mean number of candidates per
         location is at most ``n_samples / samples_per_candidate``.
     max_radii : int, optional (default=5)
@@ -58,7 +58,7 @@ class CASSPAR:
         known; ``"auto"`` estimates it from the data (:func:`is_sub_gaussian`).
     """
 
-    def __init__(self, coords=None, cv_folds=3, samples_per_candidate=50.0, max_radii=5, disturbances="auto"):
+    def __init__(self, coords=None, cv_folds=3, samples_per_candidate=12.0, max_radii=5, disturbances="auto"):
         if disturbances not in ("auto", "sub", "super"):
             raise ValueError('disturbances must be "auto", "sub" or "super".')
         self._coords = None if coords is None else np.asarray(coords, dtype=float)
@@ -186,7 +186,7 @@ def neighbor_mask(coords, radius):
     return (D > 0) & (D <= radius * (1 + 1e-9))
 
 
-def candidate_radii(coords, n_samples, samples_per_candidate=50.0, max_radii=5):
+def candidate_radii(coords, n_samples, samples_per_candidate=12.0, max_radii=5):
     """Distances d to try: the distinct inter-location distances from the smallest one
     that gives every location a candidate to the largest one whose mean number of
     candidates per location is at most ``n_samples / samples_per_candidate``; if there
@@ -256,12 +256,65 @@ def quasi_ml(Y, X, support, A_init=None, sub_gaussian=False, maxiter=2000):
     E0 = Y - Y @ A0.T
     b0 = np.stack([np.linalg.lstsq(X[:, i], E0[:, i], rcond=None)[0] for i in range(P)])
     E0 = E0 - _local_effects(X, b0)
-    theta0 = np.concatenate([A0[idx], b0.ravel(), np.log(E0.std(0) + 1e-12)])
+    s0 = np.log(E0.std(0) + 1e-12)
+    if np.any(A0):  # restart from an earlier fit: minimize without the box in whitened coordinates (faster)
+        fit = _whitened_fit(f, idx, A0, b0, s0, Y, X, maxiter)
+        if np.abs(fit[0]).max() < 1:
+            return fit
+    theta0 = np.concatenate([A0[idx], b0.ravel(), s0])
     res = minimize(f, theta0, jac=True, method="L-BFGS-B",
                    bounds=[(-1.0, 1.0)] * na + [(None, None)] * (nb + P), options=dict(maxiter=maxiter))
     A = np.zeros((P, P))
     A[idx] = res.x[:na]
     return A, res.x[na:na + nb].reshape(P, K), np.exp(res.x[na + nb:]), float(res.fun)
+
+
+def _whitened_fit(f, idx, A0, b0, s0, Y, X, maxiter):
+    """Minimize the objective ``f`` of :func:`quasi_ml` from (A0, b0, s0) without the box.
+
+    The coefficients of row i (a_ij on the support and b_i) are replaced by coordinates in
+    which their regressors are uncorrelated with variance 1 / sigma_i^2, which greatly
+    reduces the number of iterations. The box is a constraint on the original coordinates,
+    so the caller discards the result if an element leaves it.
+    """
+    N, P, K = X.shape
+    na = len(idx[0])
+    m = np.bincount(idx[0], minlength=P).max() + K
+    T = np.zeros((P, m, m))  # original = initial + T @ whitened
+    where = np.full((P, m), -1)  # position of each coefficient in theta
+    for i in range(P):
+        k = np.flatnonzero(idx[0] == i)
+        q = len(k) + K
+        where[i, :q] = np.r_[k, na + i * K + np.arange(K)]
+        Z = np.column_stack([Y[:, idx[1][k]], X[:, i]])
+        H = Z.T @ Z / N
+        d = np.sqrt(np.diag(H))
+        d[d == 0] = 1.0
+        L = np.linalg.cholesky(H / np.outer(d, d) + 1e-10 * np.eye(q))
+        T[i, :q, :q] = np.linalg.inv(L).T / d[:, None] * np.exp(s0[i])
+    used = where >= 0
+    n = int(used.sum())
+    theta0 = np.concatenate([A0[idx], b0.ravel(), s0])
+
+    def to_theta(t):
+        phi = np.zeros((P, m))
+        phi[used] = t[:n]
+        theta = theta0.copy()
+        theta[where[used]] += np.einsum("pij,pj->pi", T, phi)[used]
+        theta[n:] = t[n:]
+        return theta
+
+    def g(t):
+        val, grad = f(to_theta(t))
+        G = np.zeros((P, m))
+        G[used] = grad[where[used]]
+        return val, np.concatenate([np.einsum("pij,pi->pj", T, G)[used], grad[n:]])
+
+    res = minimize(g, np.r_[np.zeros(n), s0], jac=True, method="L-BFGS-B", options=dict(maxiter=maxiter, maxcor=20))
+    theta = to_theta(res.x)
+    A = np.zeros((P, P))
+    A[idx] = theta[:na]
+    return A, theta[na:n].reshape(P, K), np.exp(theta[n:]), float(res.fun)
 
 
 def is_sub_gaussian(Y, X, support):
@@ -340,7 +393,7 @@ def _heldout_nll(train, valid, A, sub_gaussian):
     return float(-logdet + np.log(sig).sum() + G.mean(0).sum())
 
 
-def select_support(Y, X, coords=None, cv_folds=3, samples_per_candidate=50.0, max_radii=5, sub_gaussian=None):
+def select_support(Y, X, coords=None, cv_folds=3, samples_per_candidate=12.0, max_radii=5, sub_gaussian=None):
     """Estimate A from the centered Y and X, choosing the support by blocked cross-validation.
 
     Candidate supports: for each distance d of :func:`candidate_radii` (all pairs

@@ -84,6 +84,7 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
             result["rho_hat_CASSPAR"] = m.rho_
             result["radius_CASSPAR"] = m.locality_radius_
             result["support_CASSPAR"] = m.support_type_
+            result["disturbances_CASSPAR"] = m.disturbances_
         except ValueError as exc:
             result["error_CASSPAR"] = str(exc)
     for name, A in A_hat.items():

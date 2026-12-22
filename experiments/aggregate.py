@@ -2,7 +2,7 @@
 
 Usage::
 
-    python aggregate.py results/v1_final_revision --out data_v1/revision
+    python aggregate.py results/v1_1_revision --out data_v1_1/revision
 
 Writes ``relerr_A.csv``, ``mae_beta.csv``, ``mae_y.csv``, ``rho_hat.csv``, ``nnz.csv`` and
 ``support.csv`` with the columns ``x_spatial, P, type, T, method, n_seed, mean, std, median, q25, q75``.
@@ -24,7 +24,7 @@ METRICS = {
     "mae_y.csv": ("y_MAE", METHODS),
     "rho_hat.csv": ("rho_hat", ("CASSPAR-naive", "CASSPAR")),
     "nnz.csv": ("nnz", ("CASSPAR",)),
-    "support.csv": ("", ("radius_CASSPAR", "bic_CASSPAR", "zero_CASSPAR")),
+    "support.csv": ("", ("radius_CASSPAR", "bic_CASSPAR", "zero_CASSPAR", "sub_CASSPAR")),
 }
 
 
@@ -58,6 +58,7 @@ def aggregate_results(results_dir, out_dir):
     df = load_results(results_dir)
     if "support_CASSPAR" in df:
         df["bic_CASSPAR"] = np.where(df["support_CASSPAR"].isna(), np.nan, (df["support_CASSPAR"] == "bic").astype(float))
+        df["sub_CASSPAR"] = (df["disturbances_CASSPAR"] == "sub").astype(float)
         df["zero_CASSPAR"] = (df["nnz_CASSPAR"] == 0).astype(float)
     for fname, (prefix, methods) in METRICS.items():
         table = aggregate(df, prefix, methods)

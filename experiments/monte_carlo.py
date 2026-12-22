@@ -25,6 +25,7 @@ from simulation import W_TYPES
 GRIDS = {
     "revision": dict(W_type=list(W_TYPES), P=[9, 25, 49], T=[400, 1000, 2000], x_spatial=[0.0, 1.5]),
     "large_t": dict(W_type=list(W_TYPES), P=[25], T=[6000], x_spatial=[0.0, 1.5]),
+    "check": dict(W_type=list(W_TYPES), P=[9], T=[400], x_spatial=[1.5]),
     "quick": dict(W_type=list(W_TYPES), P=[9, 25], T=[400, 1000], x_spatial=[1.5]),
 }
 HERE = Path(__file__).resolve().parent
@@ -64,20 +65,27 @@ if __name__ == "__main__":
     out = HERE / "results" / (f"v1_1_{a.grid}" + (f"_{a.tag}" if a.tag else ""))
     out.mkdir(parents=True, exist_ok=True)
     path = out / "results.jsonl"
-    done = set()
+    done = {}
     if path.exists():
         for line in path.read_text().splitlines():
             try:
-                done.add(json.loads(line)["run_id"])
-            except Exception:  # noqa: BLE001
-                pass
+                row = json.loads(line)
+            except json.JSONDecodeError:  # line cut off by an interruption
+                continue
+            if row.get("status") == "ok":  # failed runs are repeated
+                done[row["run_id"]] = row
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text("".join(json.dumps(r) + "\n" for r in done.values()))
+        tmp.replace(path)
     jobs = [c for c in product(types, g["P"], g["T"], x_spatial, range(a.n_seeds)) if run_id(*c) not in done]
     jobs.sort(key=lambda c: c[4])  # seed-major: partial results cover all conditions
-    print(f"{a.grid}{a.tag}: {len(jobs)} runs to do", flush=True)
+    print(f"{a.grid}{a.tag}: {len(jobs)} runs to do, {len(done)} done, {a.n_jobs} parallel", flush=True)
+    t0 = time.time()
     with open(path, "a") as fh:
         for i, row in enumerate(Parallel(n_jobs=a.n_jobs, return_as="generator_unordered")(
                 delayed(_job)(c, methods) for c in jobs), start=1):
             fh.write(json.dumps(row) + "\n")
             fh.flush()
-            if i % 200 == 0:
-                print(f"  {i}/{len(jobs)}", flush=True)
+            if i % 20 == 0 or i == len(jobs):
+                h = (time.time() - t0) / 3600
+                print(f"  {i}/{len(jobs)}  elapsed {h:.1f} h, remaining about {h * (len(jobs) - i) / i:.1f} h", flush=True)

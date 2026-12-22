@@ -4,7 +4,7 @@ P = 49, K = 4 and N = 280, so that N is close to P K = 196, and sd(X beta) / sd(
 examples of ``monte_carlo.py`` have about 10). Spatially smooth covariates, uniform disturbances.
 All samples are used for the estimation. Writes the medians to ``data_v1_1/small_sample_spc<value>.csv``.
 
-Usage::  python small_sample.py [--n-seeds 20] [--n-jobs 2] [--samples-per-candidate 50]
+Usage::  python small_sample.py [--n-seeds 20] [--n-jobs 2] [--samples-per-candidate 12]
 """
 import argparse
 import warnings
@@ -19,7 +19,7 @@ import simulation as sim
 from casspar import CASSPAR
 
 
-def run(W_type, snr, seed, spc=50.0, n=7, N=280, K=4, rho=0.7):
+def run(W_type, snr, seed, spc=12.0, n=7, N=280, K=4, rho=0.7):
     warnings.simplefilter("ignore")
     rng = np.random.default_rng(1000 + seed)
     P = n * n
@@ -43,7 +43,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--n-seeds", type=int, default=20)
     ap.add_argument("--n-jobs", type=int, default=2)
-    ap.add_argument("--samples-per-candidate", type=float, default=50.0)
+    ap.add_argument("--samples-per-candidate", type=float, default=12.0)
     a = ap.parse_args()
     r = pd.DataFrame(Parallel(a.n_jobs)(delayed(run)(*c, a.samples_per_candidate) for c in product(sim.W_TYPES, (0.5, 1.0), range(a.n_seeds))))
     g = r.groupby(["type", "snr"])

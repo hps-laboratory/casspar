@@ -23,7 +23,7 @@ $$
 with $|a_{ij}| \le 1$ and $A$ restricted to a candidate support, started from $A = 0$ (L-BFGS-B). $\gamma_i$ are nuisance parameters (true value $\beta$); they are not restricted to be equal.
 
 - $G(u) = u^4/4$ for sub-Gaussian disturbances (negative excess kurtosis) and $\log\cosh u$ for super-Gaussian ones. The theory takes the sign as known (`disturbances="sub"` or `"super"`); by default (`"auto"`) it is estimated from the disturbances of a first fit with $\log\cosh$ on the smallest candidate support.
-- With `coords`, the candidate supports are the pairs within a distance $d$ (locality), for at most 5 distances $d$ whose mean number of candidates per location is at most $N/50$, and, for each $d$, the subset chosen by BIC along a threshold path. The support is selected by 3-fold blocked cross-validation of the held-out quasi-likelihood. Without `coords`, the candidates are all pairs and their BIC subset.
+- With `coords`, the candidate supports are the pairs within a distance $d$ (locality), for at most 5 distances $d$ whose mean number of candidates per location is at most $N/12$, and, for each $d$, the subset chosen by BIC along a threshold path. The support is selected by 3-fold blocked cross-validation of the held-out quasi-likelihood. Without `coords`, the candidates are all pairs and their BIC subset.
 - If the selected fit reaches $|a_{ij}| = 1$, which is impossible under Assumption 3 below, $\hat A = 0$ is returned with a warning.
 
 Version 1.0 first regressed $y$ on the covariates of all locations (`n_locations * n_covariates` coefficients per location) and then estimated $A$ from the residuals. That needs $N > PK + 1$ and fails when $N$ is not much larger than $PK$, because the residuals have few degrees of freedom and become nearly Gaussian. The joint fit has only $K$ covariate coefficients per location.
@@ -84,16 +84,26 @@ model.predict(X_new)          # (I - A)^{-1} (X beta + alpha)
 ## Numerical example (revised paper)
 
 ```bash
-cd experiments
-python monte_carlo.py revision --methods CASSPAR --n-jobs 2   # 4 types x P {9,25,49} x T {400,1000,2000} x X {indep, spatial}, 200 seeds
-python monte_carlo.py large_t --methods CASSPAR --n-jobs 2    # P = 25, T = 6000
-python merge_v1.py revision large_t                                  # add the baselines (LR, LiNGAM, CASSPAR-naive)
-python make_paper.py                                                 # figures and table of the paper -> paper_v1/
+bash run_mac.sh check     # test, a few minutes
+bash run_mac.sh           # everything, 200 seeds (macOS or Linux)
 ```
+
+`run_mac.sh` prepares the environment of `uv.lock` in `.venv`, runs the steps below in parallel, and packs the results into `casspar_v1.1_results.zip`. It can be interrupted; the same command resumes. The 200 seeds need about 40 core hours. The steps can also be run one by one:
+
+```bash
+cd experiments
+python monte_carlo.py revision --methods CASSPAR --n-jobs 8   # 4 types x P {9,25,49} x T {400,1000,2000} x X {indep, spatial}, 200 seeds
+python monte_carlo.py large_t --methods CASSPAR --n-jobs 8    # P = 25, T = 6000
+python small_sample.py --n-seeds 200 --n-jobs 8               # P = 49, K = 4, N = 280
+python finalize.py revision large_t                           # aggregate, add the baselines of data_v1 -> data_v1_1/
+python make_paper.py                                          # figures and table of the paper -> paper_v1_1/
+```
+
+The baselines do not depend on the version of CASSPAR; their aggregates over the same 200 data sets are taken from `data_v1/`. `monte_carlo.py` without `--methods` recomputes them.
 
 `run_one.py` runs one setting. The baselines are LR (least squares of $y$ on $X$, pooled over locations), LiNGAM (DirectLiNGAM applied to $[X, y]$, pooled over locations) and CASSPAR-naive (version 0.1 of the first submission: DirectLiNGAM applied to $y$, then 2SLS; reproduced by `experiments/legacy`).
 
-**The table and the figures in `experiments/paper_v1/` and `experiments/data_v1/` were computed with version 1.0 and have not been recomputed with version 1.1** (`merge_v1.py` and `make_paper.py` also read the version 1.0 results).
+**The table and the figures in `experiments/paper_v1/` and `experiments/data_v1/` were computed with version 1.0 and have not been recomputed with version 1.1**.
 
 Results of version 1.0 (200 repetitions; median; spatially dependent covariates; relative error of $\hat A$ and MAE of $\hat\beta$):
 
@@ -107,37 +117,18 @@ Results of version 1.0 (200 repetitions; median; spatially dependent covariates;
 
 With $T \ge 1000$, the median MAE of $\hat\beta$ of CASSPAR 1.0 was 0.015–0.088 for all types and $P \in \{9, 25, 49\}$. Version 1.0 does not give a useful estimate with $P = 49$ and $T = 400$ ($N = 320$ training samples for $PK = 147$ covariates); then $\hat A = 0$ in most repetitions and $\hat\beta$ reduces to LR.
 
-### Preliminary comparison on the same grid (version 1.1, only 3 seeds)
-
-Spatially dependent covariates; medians of 200 seeds (1.0) and 3 seeds (1.1); all conditions in `experiments/data_v1_1/preliminary_revision.csv`.
-
-| Setting | RE, 1.0 | RE, 1.1 | MAE of $\hat\beta$, 1.0 | MAE of $\hat\beta$, 1.1 |
-|---|---|---|---|---|
-| Type 1, $P=49$, $T=400$ | 1.00 | 0.020 | 5.060 | 0.004 |
-| Type 1, $P=49$, $T=1000$ | 0.07 | 0.012 | 0.038 | 0.007 |
-| Type 1, $P=49$, $T=2000$ | 0.04 | 0.011 | 0.024 | 0.003 |
-| Type 2, $P=49$, $T=400$ | 1.00 | 0.009 | 5.166 | 0.005 |
-| Type 2, $P=49$, $T=1000$ | 0.04 | 0.007 | 0.024 | 0.005 |
-| Type 2, $P=49$, $T=2000$ | 0.02 | 0.004 | 0.015 | 0.002 |
-| Type 3, $P=49$, $T=400$ | 1.00 | 0.198 | 12.663 | 0.019 |
-| Type 3, $P=49$, $T=1000$ | 0.39 | 0.119 | 0.049 | 0.015 |
-| Type 3, $P=49$, $T=2000$ | 0.19 | 0.092 | 0.033 | 0.007 |
-| Type 4, $P=49$, $T=400$ | 1.00 | 0.225 | 0.752 | 0.043 |
-| Type 4, $P=49$, $T=1000$ | 0.19 | 0.041 | 0.074 | 0.006 |
-| Type 4, $P=49$, $T=2000$ | 0.11 | 0.021 | 0.022 | 0.004 |
-
 ### Small samples (version 1.1)
 
-`python small_sample.py [--samples-per-candidate 12]`: $P=49$, $K=4$, $N=280$, sd($X\beta$)/sd($e$) = 0.5 and 1, 20 repetitions, median relative error of $\hat A$ (`experiments/data_v1_1/`):
+`python small_sample.py [--samples-per-candidate 50]`: $P=49$, $K=4$, $N=280$, sd($X\beta$)/sd($e$) = 0.5 and 1, 20 repetitions, median relative error of $\hat A$ (`experiments/data_v1_1/`):
 
-| Type | `samples_per_candidate=50` (default) | `samples_per_candidate=12` |
+| Type | `samples_per_candidate=50` | `samples_per_candidate=12` (default) |
 |---|---|---|
 | Type 1 | 0.08 / 0.07 | 0.08 / 0.07 |
 | Type 2 | 0.04 / 0.03 | 0.04 / 0.03 |
 | Type 3 | 1.00 / 0.91 | 0.35 / 0.33 |
 | Type 4 | 0.20 / 0.19 | 0.19 / 0.20 |
 
-With $N=280$, the bound $N/50$ admits only the 4 nearest neighbors, so structures with longer edges need a smaller `samples_per_candidate`.
+With $N=280$, the bound $N/50$ admits only the 4 nearest neighbors, so that structures with longer edges cannot be estimated.
 
 The injection molding data of Section 4 of the paper are not included in this repository.
 
