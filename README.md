@@ -107,6 +107,25 @@ Results of version 1.0 (200 repetitions; median; spatially dependent covariates;
 
 With $T \ge 1000$, the median MAE of $\hat\beta$ of CASSPAR 1.0 was 0.015–0.088 for all types and $P \in \{9, 25, 49\}$. Version 1.0 does not give a useful estimate with $P = 49$ and $T = 400$ ($N = 320$ training samples for $PK = 147$ covariates); then $\hat A = 0$ in most repetitions and $\hat\beta$ reduces to LR.
 
+### Preliminary comparison on the same grid (version 1.1, only 3 seeds)
+
+Spatially dependent covariates; medians of 200 seeds (1.0) and 3 seeds (1.1); all conditions in `experiments/data_v1_1/preliminary_revision.csv`.
+
+| Setting | RE, 1.0 | RE, 1.1 | MAE of $\hat\beta$, 1.0 | MAE of $\hat\beta$, 1.1 |
+|---|---|---|---|---|
+| Type 1, $P=49$, $T=400$ | 1.00 | 0.020 | 5.060 | 0.004 |
+| Type 1, $P=49$, $T=1000$ | 0.07 | 0.012 | 0.038 | 0.007 |
+| Type 1, $P=49$, $T=2000$ | 0.04 | 0.011 | 0.024 | 0.003 |
+| Type 2, $P=49$, $T=400$ | 1.00 | 0.009 | 5.166 | 0.005 |
+| Type 2, $P=49$, $T=1000$ | 0.04 | 0.007 | 0.024 | 0.005 |
+| Type 2, $P=49$, $T=2000$ | 0.02 | 0.004 | 0.015 | 0.002 |
+| Type 3, $P=49$, $T=400$ | 1.00 | 0.198 | 12.663 | 0.019 |
+| Type 3, $P=49$, $T=1000$ | 0.39 | 0.119 | 0.049 | 0.015 |
+| Type 3, $P=49$, $T=2000$ | 0.19 | 0.092 | 0.033 | 0.007 |
+| Type 4, $P=49$, $T=400$ | 1.00 | 0.225 | 0.752 | 0.043 |
+| Type 4, $P=49$, $T=1000$ | 0.19 | 0.041 | 0.074 | 0.006 |
+| Type 4, $P=49$, $T=2000$ | 0.11 | 0.021 | 0.022 | 0.004 |
+
 ### Small samples (version 1.1)
 
 `python small_sample.py [--samples-per-candidate 12]`: $P=49$, $K=4$, $N=280$, sd($X\beta$)/sd($e$) = 0.5 and 1, 20 repetitions, median relative error of $\hat A$ (`experiments/data_v1_1/`):
@@ -128,7 +147,6 @@ The injection molding data of Section 4 of the paper are not included in this re
 casspar/              the library (casspar/casspar.py)
 examples/             quickstart.py
 experiments/          numerical example of the paper
-tests/                python -m pytest tests
 experiments/legacy/   version 0.2 of the library, used only to reproduce CASSPAR-naive
 ```
 

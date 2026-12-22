@@ -5,13 +5,15 @@
 - A, location-specific coefficients gamma_i of the covariates (nuisance) and the scales are estimated jointly by quasi-ML of e = (I - A) y - [gamma_i' x_i]_i. The regression of y on the covariates of all locations (`residualize`, N > PK + 1) is removed. Everything else is unchanged: |a_ij| <= 1, start from A = 0, candidate supports M_d with |M_d| / P <= N / 50 and their BIC subsets, 3-fold blocked cross-validation, A = 0 if the box is reached, beta by least squares of (I - A) y.
 - The function G was chosen from the kurtosis of the residualized y. It is now chosen from the kurtosis of the estimated disturbances (`disturbances="auto"`), or given by the user (`"sub"`, `"super"`), as assumed in the theory.
 - `quasi_ml`, `prune_bic` and `select_support` take (Y, X); new `is_sub_gaussian`, `disturbances_`.
-- New `tests/` and `experiments/small_sample.py`.
+- New `experiments/small_sample.py`; `monte_carlo.py` has `--x-spatial` and writes to `results/v1_1_<grid>`.
 
 Why: R. Tanaka reported (2026-12-22) that version 1.0 returned A = 0 for the injection-molding data (N = 250-300, P = 49, K = 4, so PK = 196). With so few degrees of freedom the residuals become nearly Gaussian (excess kurtosis about -0.1 instead of -1.2 for uniform disturbances) and the fit runs into |a_ij| = 1.
 
 Small samples (`small_sample.py`, P = 49, K = 4, N = 280, sd(X beta) / sd(e) = 0.5 and 1, 20 seeds; version 1.0 gave A = 0 in the median of all of these conditions in a check with 6 seeds):
 - Median RE of A: Type 1 0.08 / 0.07, Type 2 0.04 / 0.03, Type 4 0.20 / 0.19.
 - Type 3 fails, 1.00 / 0.91: the bound N / 50 admits only d = 1, but the edges extend to sqrt(2). With `samples_per_candidate=12` it is 0.35 / 0.33 (the other types are unchanged). The default is still 50.
+
+Preliminary run of the revision grid (spatially dependent covariates, 3 seeds, `data_v1_1/preliminary_revision.csv`): RE is smaller than the 200-seed median of version 1.0 in 35 of 36 conditions. The 200-seed grids have not been run.
 
 ## 1.0.0 (2026-12-20): simplified algorithm
 
