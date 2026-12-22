@@ -5,7 +5,7 @@ Methods:
 * ``LR``: linear regression of y on X (pooled over locations).
 * ``LiNGAM``: DirectLiNGAM on [X, y] (pooled over locations).
 * ``CASSPAR-naive``: version 0.1 (DirectLiNGAM on Y itself, row-standardization, 2SLS); from ``legacy``.
-* ``CASSPAR``: version 1.0 (``casspar.CASSPAR`` with the coordinates of the grid).
+* ``CASSPAR``: version 1.1 (``casspar.CASSPAR`` with the coordinates of the grid).
 
 Procedure: generate W, beta, Y and X (``simulation.py``); standardize X and Y (pooled); split the
 samples into train (80%) and test (20%); fit the methods to the training data; evaluate beta (on the
@@ -84,7 +84,7 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
             result["rho_hat_CASSPAR"] = m.rho_
             result["radius_CASSPAR"] = m.locality_radius_
             result["support_CASSPAR"] = m.support_type_
-        except ValueError as exc:  # too few samples for the residualization
+        except ValueError as exc:
             result["error_CASSPAR"] = str(exc)
     for name, A in A_hat.items():
         result[f"A_relerr_{name}"] = float(np.linalg.norm((A_true - A)[off]) / nA)

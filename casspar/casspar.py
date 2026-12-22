@@ -1,4 +1,4 @@
-"""CASSPAR: Causal Structure Search for the Spatial Autoregressive Model (version 1.0).
+"""CASSPAR: Causal Structure Search for the Spatial Autoregressive Model (version 1.1).
 
 Model, for every sample n:
 
@@ -10,14 +10,15 @@ and A has a zero diagonal with sum_j |a_ij| < 1 for every row.
 
 Estimation (see :class:`CASSPAR`):
 
-1. Residualization. y is regressed on the covariates of all locations by
-   least squares; the residual estimates r = (I - A)^{-1} e.
-2. Spatial structure. r = A r + e is fitted by quasi-maximum likelihood, with
-   A restricted to a candidate support. The candidate supports are the pairs
-   of locations within a distance d, for a few values of d, and the subsets
-   of them chosen by BIC; the support is selected by blocked cross-validation
-   of the held-out quasi-likelihood.
-3. Coefficients. beta and alpha are estimated by least squares of (I - A) y
+1. Spatial structure. The disturbances e = (I - A) y - [x_i' b_i]_i are fitted by
+   quasi-maximum likelihood jointly in A, the coefficients b_i of the covariates of
+   each location and the scales sigma_i, with A restricted to a candidate support.
+   The candidate supports are the pairs of locations within a distance d, for a few
+   values of d, and the subsets of them chosen by BIC; the support is selected by
+   blocked cross-validation of the held-out quasi-likelihood. The b_i are nuisance
+   parameters: they are not restricted to be equal, so A does not depend on the
+   covariates having the same effect at all locations.
+2. Coefficients. beta and alpha are estimated by least squares of (I - A) y
    on [1, X].
 
 rho and W are reported as rho = max_i sum_j |a_ij| and W = A / rho; any
@@ -30,7 +31,7 @@ import numpy as np
 from scipy.optimize import minimize
 from sklearn.utils import check_array
 
-__all__ = ["CASSPAR", "residualize", "neighbor_mask", "candidate_radii", "quasi_ml", "prune_bic",
+__all__ = ["CASSPAR", "neighbor_mask", "candidate_radii", "quasi_ml", "prune_bic", "is_sub_gaussian",
            "select_support"]
 
 
@@ -50,13 +51,21 @@ class CASSPAR:
         location is at most ``n_samples / samples_per_candidate``.
     max_radii : int, optional (default=5)
         Maximum number of distances tried.
+    disturbances : {"auto", "sub", "super"}, optional (default="auto")
+        Sign of the excess kurtosis of the disturbances, which determines the function
+        G of the quasi-likelihood: u^4 / 4 for ``"sub"`` (negative, e.g. uniform) and
+        log cosh u for ``"super"`` (positive). The theory of the paper takes the sign as
+        known; ``"auto"`` estimates it from the data (:func:`is_sub_gaussian`).
     """
 
-    def __init__(self, coords=None, cv_folds=3, samples_per_candidate=50.0, max_radii=5):
+    def __init__(self, coords=None, cv_folds=3, samples_per_candidate=50.0, max_radii=5, disturbances="auto"):
+        if disturbances not in ("auto", "sub", "super"):
+            raise ValueError('disturbances must be "auto", "sub" or "super".')
         self._coords = None if coords is None else np.asarray(coords, dtype=float)
         self._cv_folds = int(cv_folds)
         self._samples_per_candidate = float(samples_per_candidate)
         self._max_radii = int(max_radii)
+        self._disturbances = disturbances
         self._A = None
         self._coef = None
         self._intercept = None
@@ -75,9 +84,16 @@ class CASSPAR:
         self : object
         """
         Y, X = _check_data(Y, X)
-        R = residualize(Y, X)
-        sel = select_support(R, self._coords, cv_folds=self._cv_folds,
-                             samples_per_candidate=self._samples_per_candidate, max_radii=self._max_radii)
+        # Centering at every location absorbs location-specific intercepts; the scaling is only numerical.
+        scale = Y.std()
+        if not scale > 0:
+            raise ValueError("Y is constant.")
+        Xc = X - X.mean(axis=0)
+        sx = Xc.std(axis=(0, 1))
+        sel = select_support((Y - Y.mean(axis=0)) / scale, Xc / np.where(sx > 0, sx, 1.0), self._coords,
+                             cv_folds=self._cv_folds, samples_per_candidate=self._samples_per_candidate,
+                             max_radii=self._max_radii,
+                             sub_gaussian=None if self._disturbances == "auto" else self._disturbances == "sub")
         A = sel["adjacency"]
         coef, intercept = _coefficients(Y, X, A)
         self._A, self._coef, self._intercept, self._selection = A, coef, intercept, sel
@@ -136,6 +152,11 @@ class CASSPAR:
         """Mean held-out quasi-negative-log-likelihood per candidate support ``(d, type)``."""
         return None if self._selection is None else self._selection["scores"]
 
+    @property
+    def disturbances_(self):
+        """``"sub"`` or ``"super"``: the sign of the excess kurtosis used for G (given or estimated)."""
+        return None if self._selection is None else ("sub" if self._selection["sub_gaussian"] else "super")
+
 
 def _check_data(Y, X):
     Y = check_array(Y)
@@ -145,22 +166,6 @@ def _check_data(Y, X):
     if X.shape[:2] != Y.shape:
         raise ValueError("The first two dimensions of X must match the shape of Y.")
     return Y, X
-
-
-def residualize(Y, X):
-    """Residual of the least-squares regression of each y_i on the covariates of all locations.
-
-    From the reduced form y = (I - A)^{-1} (X beta + alpha + e), the residual
-    estimates r = (I - A)^{-1} e. Needs n_samples > n_locations * n_covariates + 1.
-    """
-    N = Y.shape[0]
-    Xi = X.reshape(N, -1)
-    Xi = Xi - Xi.mean(axis=0, keepdims=True)
-    Yc = Y - Y.mean(axis=0, keepdims=True)
-    if N <= Xi.shape[1] + 1:
-        raise ValueError(f"The residualization needs n_samples > n_locations * n_covariates + 1 "
-                         f"({N} <= {Xi.shape[1] + 1}).")
-    return Yc - Xi @ np.linalg.lstsq(Xi, Yc, rcond=None)[0]
 
 
 def _coefficients(Y, X, A):
@@ -211,42 +216,66 @@ def _G(U, sub_gaussian):
     return np.logaddexp(U, -U), np.tanh(U)
 
 
-def quasi_ml(R, support, A_init=None, sub_gaussian=False, maxiter=2000):
-    """Quasi-ML of r = A r + e with A restricted to ``support`` and to |a_ij| <= 1.
+def _local_effects(X, b):
+    """x_i' b_i for every sample and location."""
+    return np.einsum("npk,pk->np", X, b)
 
-    The density of e_i / sigma_i is taken proportional to exp(-u^4 / 4)
-    (sub-Gaussian) or 1 / cosh(u) (super-Gaussian). Returns ``(A, nll, sigma)``,
-    nll being the negative quasi-log-likelihood per sample (constant omitted).
+
+def quasi_ml(Y, X, support, A_init=None, sub_gaussian=False, maxiter=2000):
+    """Joint quasi-ML of y_i = sum_j a_ij y_j + x_i' b_i + e_i, with A restricted to ``support`` and |a_ij| <= 1.
+
+    Y (N, P) and X (N, P, K) must be centered at every location. The density of
+    e_i / sigma_i is taken proportional to exp(-u^4 / 4) (sub-Gaussian) or
+    1 / cosh(u) (super-Gaussian). Returns ``(A, b, sigma, nll)``: b has shape (P, K) and
+    nll is the negative quasi-log-likelihood per sample (constant omitted).
     """
-    N, P = R.shape
+    N, P, K = X.shape
     idx = np.where(support & ~np.eye(P, dtype=bool))
-    na = len(idx[0])
-    A_init = np.zeros((P, P)) if A_init is None else A_init
+    na, nb = len(idx[0]), P * K
+    A0 = np.zeros((P, P))
+    if A_init is not None:
+        A0[idx] = np.clip(A_init[idx], -1.0, 1.0)
 
     def f(theta):
         A = np.zeros((P, P))
         A[idx] = theta[:na]
-        s = theta[na:]
+        s = theta[na + nb:]
         sig = np.exp(s)
         B = np.eye(P) - A
         sign, logdet = np.linalg.slogdet(B)
         if sign <= 0:
             return 1e10, np.zeros_like(theta)
-        U = (R - R @ A.T) / sig
+        U = (Y - Y @ A.T - _local_effects(X, theta[na:na + nb].reshape(P, K))) / sig
         G, dG = _G(U, sub_gaussian)
-        gA = np.linalg.inv(B).T - ((dG / sig).T @ R) / N
-        return -logdet + s.sum() + G.mean(0).sum(), np.concatenate([gA[idx], 1.0 - (dG * U).mean(0)])
+        D = dG / sig / N
+        gA = np.linalg.inv(B).T - D.T @ Y
+        gb = -np.einsum("npk,np->pk", X, D)
+        return -logdet + s.sum() + G.mean(0).sum(), np.concatenate([gA[idx], gb.ravel(), 1.0 - (dG * U).mean(0)])
 
-    E0 = R - R @ A_init.T
-    theta0 = np.concatenate([np.clip(A_init[idx], -1.0, 1.0), np.log(E0.std(0) + 1e-12)])
-    res = minimize(f, theta0, jac=True, method="L-BFGS-B", bounds=[(-1.0, 1.0)] * na + [(None, None)] * P,
-                   options=dict(maxiter=maxiter))
+    # b and sigma are started from least squares given the initial A
+    E0 = Y - Y @ A0.T
+    b0 = np.stack([np.linalg.lstsq(X[:, i], E0[:, i], rcond=None)[0] for i in range(P)])
+    E0 = E0 - _local_effects(X, b0)
+    theta0 = np.concatenate([A0[idx], b0.ravel(), np.log(E0.std(0) + 1e-12)])
+    res = minimize(f, theta0, jac=True, method="L-BFGS-B",
+                   bounds=[(-1.0, 1.0)] * na + [(None, None)] * (nb + P), options=dict(maxiter=maxiter))
     A = np.zeros((P, P))
     A[idx] = res.x[:na]
-    return A, float(res.fun), np.exp(res.x[na:])
+    return A, res.x[na:na + nb].reshape(P, K), np.exp(res.x[na + nb:]), float(res.fun)
 
 
-def prune_bic(A0, R, sub_gaussian=False, n_thresholds=15, n_refine=12):
+def is_sub_gaussian(Y, X, support):
+    """Sign of the excess kurtosis of the disturbances: True if it is negative on average over the locations.
+
+    The disturbances are estimated by :func:`quasi_ml` with G = log cosh on ``support``.
+    This is a practical rule; the consistency proof takes the sign as known.
+    """
+    A, b, _, _ = quasi_ml(Y, X, support, None, sub_gaussian=False)
+    E = Y - Y @ A.T - _local_effects(X, b)
+    return bool(np.mean((E / E.std(0)) ** 4) - 3 < 0)
+
+
+def prune_bic(A0, Y, X, sub_gaussian=False, n_thresholds=15, n_refine=12):
     """Subset of the support of A0 chosen by BIC along a threshold path.
 
     For thresholds at quantiles of |a_ij| (and refined around the best one),
@@ -254,7 +283,7 @@ def prune_bic(A0, R, sub_gaussian=False, n_thresholds=15, n_refine=12):
     support minimizing 2 N nll + k log N (k: number of elements) is returned
     together with its fit.
     """
-    N, P = R.shape
+    N, P = Y.shape
     S0 = (A0 != 0) & ~np.eye(P, dtype=bool)
     vals = np.abs(A0[S0])
     if len(vals) == 0:
@@ -263,7 +292,7 @@ def prune_bic(A0, R, sub_gaussian=False, n_thresholds=15, n_refine=12):
 
     def evaluate(t, A_prev):
         S = S0 & (np.abs(A0) > t)
-        A, nll, _ = quasi_ml(R, S, np.where(A_prev != 0, A_prev, A0) * S, sub_gaussian, maxiter=500)
+        A, _, _, nll = quasi_ml(Y, X, S, np.where(A_prev != 0, A_prev, A0) * S, sub_gaussian, maxiter=500)
         ok = np.abs(A).max() < 1 - 1e-6 if S.any() else True
         fits[t] = (2 * N * nll + S.sum() * np.log(N) if ok else np.inf, A)
         return A
@@ -285,64 +314,64 @@ def prune_bic(A0, R, sub_gaussian=False, n_thresholds=15, n_refine=12):
     return min(fits.values(), key=lambda v: v[0])[1]
 
 
-def _candidates(R, masks, sub_gaussian):
-    """Quasi-ML fit on each mask (started from zero) and its BIC subset."""
-    P = R.shape[1]
+def _candidates(Y, X, masks, sub_gaussian):
+    """Quasi-ML fit on each mask (started from A = 0) and its BIC subset."""
+    P = Y.shape[1]
     out = {}
     for d, M in masks.items():
-        A, _, _ = quasi_ml(R, M, None, sub_gaussian)
+        A = quasi_ml(Y, X, M, None, sub_gaussian)[0]
         if np.abs(A).max() >= 1 - 1e-6:  # the box is reached: Assumption 3 cannot be met with these data
             A = np.zeros((P, P))
             out[(d, "all")], out[(d, "bic")] = A, A
             continue
         out[(d, "all")] = A
-        out[(d, "bic")] = prune_bic(A, R, sub_gaussian) if np.any(A) else A
+        out[(d, "bic")] = prune_bic(A, Y, X, sub_gaussian) if np.any(A) else A
     return out
 
 
-def _heldout_nll(R_train, R_valid, A, sub_gaussian):
-    """Held-out quasi-negative-log-likelihood of the support of A, with A and sigma fitted on R_train."""
-    P = A.shape[0]
-    S = (A != 0) & ~np.eye(P, dtype=bool)
-    A, _, sig = quasi_ml(R_train, S, A, sub_gaussian)
-    sign, logdet = np.linalg.slogdet(np.eye(P) - A)
+def _heldout_nll(train, valid, A, sub_gaussian):
+    """Held-out quasi-negative-log-likelihood of the support of A, with A, b and sigma fitted on ``train``."""
+    A, b, sig, _ = quasi_ml(*train, A != 0, A, sub_gaussian)
+    sign, logdet = np.linalg.slogdet(np.eye(len(A)) - A)
     if sign <= 0:
         return np.inf
-    G, _ = _G((R_valid - R_valid @ A.T) / sig, sub_gaussian)
+    Y, X = valid
+    G, _ = _G((Y - Y @ A.T - _local_effects(X, b)) / sig, sub_gaussian)
     return float(-logdet + np.log(sig).sum() + G.mean(0).sum())
 
 
-def select_support(R, coords=None, cv_folds=3, samples_per_candidate=50.0, max_radii=5):
-    """Estimate A from the residuals R, choosing the support by blocked cross-validation.
+def select_support(Y, X, coords=None, cv_folds=3, samples_per_candidate=50.0, max_radii=5, sub_gaussian=None):
+    """Estimate A from the centered Y and X, choosing the support by blocked cross-validation.
 
     Candidate supports: for each distance d of :func:`candidate_radii` (all pairs
     if ``coords`` is None), all pairs within d and the subset of them chosen by
     :func:`prune_bic`. Each candidate is fitted to all blocks but one and scored by
-    the quasi-negative-log-likelihood of the held-out block; the function G of the
-    quasi-likelihood is fixed by the sign of the pooled excess kurtosis of R. The
-    best candidate is refitted to all samples. Returns a dict with ``adjacency``,
-    ``radius``, ``support`` and ``scores``.
+    the quasi-negative-log-likelihood of the held-out block. If ``sub_gaussian`` is
+    None, the function G is chosen once by :func:`is_sub_gaussian` with the smallest d.
+    The best candidate is refitted to all samples. Returns a dict with ``adjacency``,
+    ``radius``, ``support``, ``scores`` and ``sub_gaussian``.
     """
-    N, P = R.shape
-    off = ~np.eye(P, dtype=bool)
+    N, P = Y.shape
     if coords is None:
-        masks = {None: off}
+        masks = {None: ~np.eye(P, dtype=bool)}
     else:
         radii = candidate_radii(coords, N, samples_per_candidate, max_radii)
         if len(radii) == 0:
             warnings.warn("Too few samples for the smallest distance: A is set to zero.")
-            return {"adjacency": np.zeros((P, P)), "radius": None, "support": None, "scores": {}}
+            return {"adjacency": np.zeros((P, P)), "radius": None, "support": None, "scores": {},
+                    "sub_gaussian": bool(sub_gaussian)}
         masks = {float(d): neighbor_mask(coords, d) for d in radii}
-    sub = bool(np.mean((R / R.std(0)) ** 4) - 3 < 0)
+    sub = is_sub_gaussian(Y, X, next(iter(masks.values()))) if sub_gaussian is None else bool(sub_gaussian)
     blocks = np.array_split(np.arange(N), cv_folds)
     scores = {}
     for k in range(cv_folds):
         tr = np.concatenate([b for j, b in enumerate(blocks) if j != k])
-        for c, A in _candidates(R[tr], masks, sub).items():
-            scores.setdefault(c, []).append(_heldout_nll(R[tr], R[blocks[k]], A, sub))
+        train, valid = (Y[tr], X[tr]), (Y[blocks[k]], X[blocks[k]])
+        for c, A in _candidates(*train, masks, sub).items():
+            scores.setdefault(c, []).append(_heldout_nll(train, valid, A, sub))
     scores = {c: float(np.mean(v)) for c, v in scores.items()}
     best = min(scores, key=scores.get)
-    A = _candidates(R, {best[0]: masks[best[0]]}, sub)[best]
+    A = _candidates(Y, X, {best[0]: masks[best[0]]}, sub)[best]
     if not np.any(A):
         warnings.warn("The estimate of A is zero (the fit reached |a_ij| = 1 or no pair was selected).")
-    return {"adjacency": A, "radius": best[0], "support": best[1], "scores": scores}
+    return {"adjacency": A, "radius": best[0], "support": best[1], "scores": scores, "sub_gaussian": sub}

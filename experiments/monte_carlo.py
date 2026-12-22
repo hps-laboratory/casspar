@@ -1,7 +1,7 @@
-"""Monte Carlo simulation of the numerical examples (version 1.0).
+"""Monte Carlo simulation of the numerical examples (version 1.1).
 
 Runs ``run_one`` for every (W_type, P, T, x_spatial, seed) of a grid and appends one JSON line per run
-to ``results/v1_<grid>/results.jsonl``; finished runs are skipped, so an interrupted run resumes.
+to ``results/v1_1_<grid>/results.jsonl``; finished runs are skipped, so an interrupted run resumes.
 
 Usage::
 
@@ -52,6 +52,7 @@ if __name__ == "__main__":
     ap.add_argument("grid", choices=list(GRIDS))
     ap.add_argument("--methods", default=",".join(METHODS))
     ap.add_argument("--types", default=None, help="comma-separated W types (default: all)")
+    ap.add_argument("--x-spatial", default=None, help="comma-separated bandwidths (default: those of the grid)")
     ap.add_argument("--n-seeds", type=int, default=200)
     ap.add_argument("--n-jobs", type=int, default=2)
     ap.add_argument("--tag", default="")
@@ -59,7 +60,8 @@ if __name__ == "__main__":
     methods = tuple(a.methods.split(","))
     g = GRIDS[a.grid]
     types = a.types.split(",") if a.types else g["W_type"]
-    out = HERE / "results" / (f"v1_{a.grid}" + (f"_{a.tag}" if a.tag else ""))
+    x_spatial = [float(v) for v in a.x_spatial.split(",")] if a.x_spatial else g["x_spatial"]
+    out = HERE / "results" / (f"v1_1_{a.grid}" + (f"_{a.tag}" if a.tag else ""))
     out.mkdir(parents=True, exist_ok=True)
     path = out / "results.jsonl"
     done = set()
@@ -69,7 +71,7 @@ if __name__ == "__main__":
                 done.add(json.loads(line)["run_id"])
             except Exception:  # noqa: BLE001
                 pass
-    jobs = [c for c in product(types, g["P"], g["T"], g["x_spatial"], range(a.n_seeds)) if run_id(*c) not in done]
+    jobs = [c for c in product(types, g["P"], g["T"], x_spatial, range(a.n_seeds)) if run_id(*c) not in done]
     jobs.sort(key=lambda c: c[4])  # seed-major: partial results cover all conditions
     print(f"{a.grid}{a.tag}: {len(jobs)} runs to do", flush=True)
     with open(path, "a") as fh:

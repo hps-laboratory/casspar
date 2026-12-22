@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "casspar"
-version = "1.0.0"
+version = "1.1.0"
 description = "CASSPAR: Causal Structure Search for the Spatial Autoregressive Model"
 readme = "README.md"
 license = { text = "MIT" }
