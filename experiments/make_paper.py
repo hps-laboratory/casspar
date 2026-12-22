@@ -29,7 +29,7 @@ TYPES = tuple(plotting.W_TYPE_LABELS[w] for w in W_TYPES)
 X_NAME = {0.0: "Xindep", 1.5: "Xspatial"}
 
 
-def _style(fig, ylabel, log=False):
+def _style(fig, ylabel, ylim):
     for ax in fig.axes:
         title = ax.get_title()
         if title.startswith("P="):
@@ -39,12 +39,11 @@ def _style(fig, ylabel, log=False):
             ax.set_ylabel(ylabel)
         if ax.get_xlabel():
             ax.set_xlabel("Number of generated samples $T$")
-        if log:
-            for line in list(ax.lines):
-                if len(set(line.get_ydata())) == 1 and line.get_ydata()[0] == 0.0:
-                    line.remove()
-            ax.set_yscale("log")
-            ax.set_ylim(2e-3, 30)
+        for line in list(ax.lines):
+            if len(set(line.get_ydata())) == 1 and line.get_ydata()[0] == 0.0:
+                line.remove()
+        ax.set_yscale("log")
+        ax.set_ylim(*ylim)
     return fig
 
 
@@ -54,11 +53,11 @@ def figures():
     beta = pd.read_csv(DATA / "revision" / "mae_beta.csv")
     for xs, name in X_NAME.items():
         fig = plotting.plot_mae(relerr[relerr["x_spatial"] == xs], methods=["CASSPAR-naive", "CASSPAR"], sharey="col")
-        _style(fig, r"$\mathrm{RE}_{\widehat{\boldsymbol{A}}}$").savefig(OUT / f"relerr_{name}.pdf", bbox_inches="tight")
+        _style(fig, r"$\mathrm{RE}_{\widehat{\boldsymbol{A}}}$", (2e-3, 20)).savefig(OUT / f"relerr_{name}.pdf", bbox_inches="tight")
         plt.close(fig)
         fig = plotting.plot_mae(beta[beta["x_spatial"] == xs], methods=["LR", "LiNGAM", "CASSPAR-naive", "CASSPAR"],
                                 sharey="col", band=None)
-        _style(fig, r"MAE of $\widehat{\boldsymbol{\beta}}$", log=True).savefig(OUT / f"beta_{name}.pdf",
+        _style(fig, r"MAE of $\widehat{\boldsymbol{\beta}}$", (5e-4, 30)).savefig(OUT / f"beta_{name}.pdf",
                                                                                bbox_inches="tight")
         plt.close(fig)
 
