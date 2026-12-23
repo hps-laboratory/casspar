@@ -25,6 +25,7 @@ fi
 echo "== preparing the Python environment"
 uv sync -q --frozen --python 3.12 --extra experiments
 PY="$PWD/.venv/bin/python"
+export PYTHONPATH="$PWD"   # find casspar in this folder even if macOS hides the files of the editable install
 cd experiments
 "$PY" -c "import casspar, numpy, scipy, platform; print('CASSPAR', casspar.__version__, '| numpy', numpy.__version__, '| scipy', scipy.__version__, '|', platform.platform())"
 

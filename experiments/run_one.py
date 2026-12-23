@@ -12,13 +12,17 @@ samples into train (80%) and test (20%); fit the methods to the training data; e
 original scale), A = rho W and the prediction of Y on the test data.
 """
 
+import sys
+from pathlib import Path
+
 import numpy as np
 from sklearn.linear_model import LinearRegression
 from sklearn.metrics import mean_absolute_error
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
-from casspar import CASSPAR
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # also works if casspar is not installed
+from casspar import CASSPAR  # noqa: E402
 
 try:
     from . import simulation as sim

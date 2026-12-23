@@ -7,6 +7,7 @@ All samples are used for the estimation. Writes the medians to ``data_v1_1/small
 Usage::  python small_sample.py [--n-seeds 20] [--n-jobs 2] [--samples-per-candidate 12]
 """
 import argparse
+import sys
 import warnings
 from itertools import product
 from pathlib import Path
@@ -16,7 +17,8 @@ import pandas as pd
 from joblib import Parallel, delayed
 
 import simulation as sim
-from casspar import CASSPAR
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # also works if casspar is not installed
+from casspar import CASSPAR  # noqa: E402
 
 
 def run(W_type, snr, seed, spc=12.0, n=7, N=280, K=4, rho=0.7):
