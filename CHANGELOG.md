@@ -16,7 +16,7 @@ Small samples (`small_sample.py`, P = 49, K = 4, N = 280, sd(X beta) / sd(e) = 0
 - Median RE of A: Type 1 0.08 / 0.07, Type 2 0.04 / 0.03, Type 4 0.20 / 0.19.
 - Type 3 failed with the bound N / 50, 1.00 / 0.91: it admits only d = 1, but the edges extend to sqrt(2). With N / 12 it is 0.35 / 0.33 and the other types are unchanged.
 
-The 200-seed results of the paper have not been recomputed yet.
+Paper results recomputed with 200 seeds (2026-12-26; `data_v1_1/`, `paper_v1_1/`; 16,000 runs without errors): the median RE of A and MAE of beta are smaller than those of version 1.0 and of all baselines in all 72 conditions of the revision grid. A = 0 was never returned, and the sign of the kurtosis was wrong in 4 runs.
 
 ## 1.0.0 (2026-12-20): simplified algorithm
 

@@ -117,7 +117,7 @@ def tab_large():
             def g(df, m, d):
                 q = df[(df.x_spatial == xs) & (df.type == tp) & (df.method == m)]
                 return f"{float(q['median'].iloc[0]):.{d}f}" if len(q) else "--"
-            cells = [name if i == 0 else "", tp, g(a, "CASSPAR-naive", 2), g(a, "CASSPAR", 2)]
+            cells = [name if i == 0 else "", tp, g(a, "CASSPAR-naive", 3), g(a, "CASSPAR", 3)]
             cells += [g(b, m, 3) for m in ("LR", "LiNGAM", "CASSPAR-naive", "CASSPAR")]
             lines.append(" & ".join(cells) + " \\\\")
         lines.append("\\hline")

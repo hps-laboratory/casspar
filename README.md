@@ -103,32 +103,28 @@ The baselines do not depend on the version of CASSPAR; their aggregates over the
 
 `run_one.py` runs one setting. The baselines are LR (least squares of $y$ on $X$, pooled over locations), LiNGAM (DirectLiNGAM applied to $[X, y]$, pooled over locations) and CASSPAR-naive (version 0.1 of the first submission: DirectLiNGAM applied to $y$, then 2SLS; reproduced by `experiments/legacy`).
 
-**The table and the figures in `experiments/paper_v1/` and `experiments/data_v1/` were computed with version 1.0 and have not been recomputed with version 1.1**.
-
-Results of version 1.0 (200 repetitions; median; spatially dependent covariates; relative error of $\hat A$ and MAE of $\hat\beta$):
+Results of version 1.1 (200 repetitions; medians; spatially dependent covariates; relative error of $\hat A$ and MAE of $\hat\beta$; all conditions in `experiments/data_v1_1/`, figures in `experiments/paper_v1_1/`):
 
 | Setting | RE, CASSPAR-naive | RE, CASSPAR | MAE, LR | MAE, CASSPAR-naive | MAE, CASSPAR |
 |---|---|---|---|---|---|
-| Type 1 (spread from the center), $P=49$, $T=2000$ | 3.21 | 0.04 | 7.93 | 5.31 | 0.024 |
-| Type 2 (left to right), $P=49$, $T=2000$ | 2.52 | 0.02 | 6.30 | 2.84 | 0.015 |
-| Type 3 (queen, cyclic), $P=49$, $T=2000$ | 5.53 | 0.19 | 12.75 | 8.44 | 0.033 |
-| Type 4 (flow + hub, cyclic), $P=49$, $T=2000$ | 5.12 | 0.11 | 2.06 | 1.65 | 0.022 |
-| Type 3, $P=25$, $T=6000$ | 4.71 | 0.07 | 13.28 | 7.78 | 0.024 |
+| Type 1 (spread from the center), $P=49$, $T=2000$ | 3.21 | 0.004 | 7.93 | 5.31 | 0.003 |
+| Type 2 (left to right), $P=49$, $T=2000$ | 2.52 | 0.002 | 6.30 | 2.84 | 0.003 |
+| Type 3 (queen, cyclic), $P=49$, $T=2000$ | 5.53 | 0.070 | 12.75 | 8.43 | 0.009 |
+| Type 4 (flow + hub, cyclic), $P=49$, $T=2000$ | 5.12 | 0.015 | 2.06 | 1.65 | 0.004 |
+| Type 3 (queen, cyclic), $P=25$, $T=6000$ | 4.71 | 0.039 | 13.28 | 7.78 | 0.006 |
 
-With $T \ge 1000$, the median MAE of $\hat\beta$ of CASSPAR 1.0 was 0.015–0.088 for all types and $P \in \{9, 25, 49\}$. Version 1.0 does not give a useful estimate with $P = 49$ and $T = 400$ ($N = 320$ training samples for $PK = 147$ covariates); then $\hat A = 0$ in most repetitions and $\hat\beta$ reduces to LR.
+CASSPAR has the smallest median RE and MAE in all 72 conditions of the revision grid. With $T = 400$, it missed the distant edges of the hub of Type 4 in 5 to 49% of the repetitions. The results of version 1.0 are kept in `experiments/data_v1/` and `experiments/paper_v1/`.
 
-### Small samples (version 1.1)
+### Small samples
 
-`python small_sample.py [--samples-per-candidate 50]`: $P=49$, $K=4$, $N=280$, sd($X\beta$)/sd($e$) = 0.5 and 1, 20 repetitions, median relative error of $\hat A$ (`experiments/data_v1_1/`):
+`python small_sample.py`: $P=49$, $K=4$, $N=280$, sd($X\beta$)/sd($e$) = 0.5 and 1, 200 repetitions, median relative error of $\hat A$ (`experiments/data_v1_1/small_sample_spc12.csv`):
 
-| Type | `samples_per_candidate=50` | `samples_per_candidate=12` (default) |
+| Type | ratio 0.5 | ratio 1 |
 |---|---|---|
-| Type 1 | 0.08 / 0.07 | 0.08 / 0.07 |
-| Type 2 | 0.04 / 0.03 | 0.04 / 0.03 |
-| Type 3 | 1.00 / 0.91 | 0.35 / 0.33 |
-| Type 4 | 0.20 / 0.19 | 0.19 / 0.20 |
-
-With $N=280$, the bound $N/50$ admits only the 4 nearest neighbors, so that structures with longer edges cannot be estimated.
+| Type 1 | 0.08 | 0.07 |
+| Type 2 | 0.04 | 0.03 |
+| Type 3 | 0.35 | 0.33 |
+| Type 4 | 0.20 | 0.20 |
 
 The injection molding data of Section 4 of the paper are not included in this repository.
 
