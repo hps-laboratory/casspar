@@ -53,7 +53,7 @@ def figures():
     beta = pd.read_csv(DATA / "revision" / "mae_beta.csv")
     for xs, name in X_NAME.items():
         fig = plotting.plot_mae(relerr[relerr["x_spatial"] == xs], methods=["CASSPAR-naive", "CASSPAR"], sharey="col")
-        _style(fig, r"$\mathrm{RE}_{\widehat{\boldsymbol{A}}}$", (2e-3, 20)).savefig(OUT / f"relerr_{name}.pdf", bbox_inches="tight")
+        _style(fig, r"$\mathrm{RE}_{\widehat{\boldsymbol{A}}}$", (5e-4, 20)).savefig(OUT / f"relerr_{name}.pdf", bbox_inches="tight")
         plt.close(fig)
         fig = plotting.plot_mae(beta[beta["x_spatial"] == xs], methods=["LR", "LiNGAM", "CASSPAR-naive", "CASSPAR"],
                                 sharey="col", band=None)
