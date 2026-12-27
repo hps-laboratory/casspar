@@ -253,6 +253,34 @@ def _by_location(b, P, K):
     return np.tile(b, (P, 1)) if len(b) == K else b.reshape(P, K)
 
 
+_REJECTED = 1e10  # value of the objective at inadmissible trial steps
+
+
+def _minimize(f, x0, **kwargs):
+    """L-BFGS-B, restarted from the returned point until nothing is gained if a trial step was rejected.
+
+    A rejected step (overflow or det(I - A) <= 0) can end the line search before convergence.
+    """
+    rejected = []
+
+    def g(x):
+        val, grad = f(x)
+        if val >= _REJECTED:
+            rejected.append(1)
+        return val, grad
+
+    res = minimize(g, x0, jac=True, method="L-BFGS-B", **kwargs)
+    for _ in range(20):
+        if not rejected:
+            break
+        rejected.clear()
+        previous = res
+        res = minimize(g, previous.x, jac=True, method="L-BFGS-B", **kwargs)
+        if not previous.fun - res.fun > 1e-6:
+            break
+    return res
+
+
 def quasi_ml(Y, X, support, A_init=None, sub_gaussian=False, maxiter=2000, common=True):
     """Joint quasi-ML of y_i = sum_j a_ij y_j + x_i' b_i + e_i, with A restricted to ``support`` and |a_ij| <= 1.
 
@@ -270,6 +298,14 @@ def quasi_ml(Y, X, support, A_init=None, sub_gaussian=False, maxiter=2000, commo
         A0[idx] = np.clip(A_init[idx], -1.0, 1.0)
 
     def f(theta):
+        # a trial step of the line search can overflow: report a large finite value so that it is shortened
+        with np.errstate(all="ignore"):
+            val, grad = objective(theta)
+        if np.isfinite(val) and np.all(np.isfinite(grad)):
+            return val, grad
+        return _REJECTED, np.zeros_like(theta)
+
+    def objective(theta):
         A = np.zeros((P, P))
         A[idx] = theta[:na]
         s = theta[na + nb:]
@@ -277,7 +313,7 @@ def quasi_ml(Y, X, support, A_init=None, sub_gaussian=False, maxiter=2000, commo
         B = np.eye(P) - A
         sign, logdet = np.linalg.slogdet(B)
         if sign <= 0:
-            return 1e10, np.zeros_like(theta)
+            return _REJECTED, np.zeros_like(theta)
         U = (Y - Y @ A.T - _effects(X, theta[na:na + nb])) / sig
         G, dG = _G(U, sub_gaussian)
         D = dG / sig / N
@@ -298,8 +334,8 @@ def quasi_ml(Y, X, support, A_init=None, sub_gaussian=False, maxiter=2000, commo
         if np.abs(fit[0]).max() < 1:
             return fit
     theta0 = np.concatenate([A0[idx], b0, s0])
-    res = minimize(f, theta0, jac=True, method="L-BFGS-B",
-                   bounds=[(-1.0, 1.0)] * na + [(None, None)] * (nb + P), options=dict(maxiter=maxiter))
+    res = _minimize(f, theta0,
+                    bounds=[(-1.0, 1.0)] * na + [(None, None)] * (nb + P), options=dict(maxiter=maxiter))
     A = np.zeros((P, P))
     A[idx] = res.x[:na]
     return A, _by_location(res.x[na:na + nb], P, K), np.exp(res.x[na + nb:]), float(res.fun)
@@ -346,7 +382,7 @@ def _whitened_fit(f, idx, A0, b0, s0, Y, X, maxiter):
         G[used] = grad[where[used]]
         return val, np.concatenate([np.einsum("pij,pi->pj", T, G)[used], grad[n:]])
 
-    res = minimize(g, np.r_[np.zeros(n), s0], jac=True, method="L-BFGS-B", options=dict(maxiter=maxiter, maxcor=20))
+    res = _minimize(g, np.r_[np.zeros(n), s0], options=dict(maxiter=maxiter, maxcor=20))
     theta = to_theta(res.x)
     A = np.zeros((P, P))
     A[idx] = theta[:na]
@@ -389,7 +425,7 @@ def _whitened_fit_common(f, idx, A0, b0, s0, Y, X, maxiter):
         out[na:na + K], out[na + K:] = Tb.T @ gb, grad[na + K:]
         return val, out
 
-    res = minimize(g, np.r_[np.zeros(na + K), s0], jac=True, method="L-BFGS-B", options=dict(maxiter=maxiter, maxcor=20))
+    res = _minimize(g, np.r_[np.zeros(na + K), s0], options=dict(maxiter=maxiter, maxcor=20))
     theta = to_theta(res.x)
     A = np.zeros((P, P))
     A[idx] = theta[:na]
