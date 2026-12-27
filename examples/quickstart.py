@@ -5,6 +5,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import simulation as sim  # noqa: E402
 from casspar import CASSPAR  # noqa: E402
 
@@ -21,4 +22,4 @@ print("relative error of A:", np.linalg.norm((A - 0.7 * W)[off]) / np.linalg.nor
 print("beta (true):", np.round(beta, 3))
 print("beta (est.):", np.round(model.coef_, 3))
 print("rho = max row sum of |A|:", round(model.rho_, 3))
-print("selected distance d:", model.locality_radius_, "| support:", model.support_type_)
+print("selected lambda:", model.lambda_, "| converged:", model.converged_)
