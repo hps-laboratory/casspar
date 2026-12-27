@@ -38,7 +38,8 @@ def run(W_type, snr, seed, spc=12.0, n=7, N=280, K=4, rho=0.7):
                 RE=np.linalg.norm(m.adjacency_matrix_ - A) / np.linalg.norm(A),
                 beta_MAE_rel=np.abs(m.coef_ - beta).mean() / np.abs(beta).mean(),
                 zero=float(not m.adjacency_matrix_.any()), radius=m.locality_radius_,
-                sub_chosen=float(m.disturbances_ == "sub"))
+                sub_chosen=float(m.disturbances_ == "sub"),
+                common_chosen=float(m.covariate_effects_ == "common"))
 
 
 if __name__ == "__main__":
@@ -49,7 +50,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     r = pd.DataFrame(Parallel(a.n_jobs)(delayed(run)(*c, a.samples_per_candidate) for c in product(sim.W_TYPES, (0.5, 1.0), range(a.n_seeds))))
     g = r.groupby(["type", "snr"])
-    out = g[["RE", "beta_MAE_rel", "radius"]].median().join(g[["zero", "sub_chosen"]].mean()).join(g.size().rename("n_seed"))
+    out = g[["RE", "beta_MAE_rel", "radius"]].median().join(g[["zero", "sub_chosen", "common_chosen"]].mean()).join(g.size().rename("n_seed"))
     path = Path(__file__).resolve().parent / "data_v1_3" / f"small_sample_spc{a.samples_per_candidate:g}.csv"
     path.parent.mkdir(exist_ok=True)
     out.round(4).to_csv(path)

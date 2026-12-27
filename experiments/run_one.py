@@ -5,7 +5,8 @@ Methods:
 * ``LR``: linear regression of y on X (pooled over locations).
 * ``LiNGAM``: DirectLiNGAM on [X, y] (pooled over locations).
 * ``CASSPAR-naive``: version 0.1 (DirectLiNGAM on Y itself, row-standardization, 2SLS); from ``legacy``.
-* ``CASSPAR``: version 1.3 (``casspar.CASSPAR`` with the coordinates of the grid).
+* ``CASSPAR``: version 1.3 (``casspar.CASSPAR`` with the coordinates of the grid); its two candidates are also
+  recorded as ``CASSPAR-common`` and ``CASSPAR-local``.
 
 Procedure: generate W, beta, Y and X (``simulation.py``); standardize X and Y (pooled); split the
 samples into train (80%) and test (20%); fit the methods to the training data; evaluate beta (on the
@@ -81,7 +82,14 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
         result["rho_hat_CASSPAR-naive"] = float(m.rho_)
     if "CASSPAR" in methods:
         try:
-            m = CASSPAR(coords=grid_coords(P)).fit(Ytr, Xtr)
+            # covariate_effects="auto" fits both and keeps the smaller score; done here explicitly to record both
+            fits = {c: CASSPAR(coords=grid_coords(P), covariate_effects=c).fit(Ytr, Xtr) for c in ("common", "local")}
+            for c, f in fits.items():
+                beta_hat[f"CASSPAR-{c}"] = unscale(f.coef_)
+                Y_pred[f"CASSPAR-{c}"] = f.predict(Xte)
+                A_hat[f"CASSPAR-{c}"] = f.adjacency_matrix_
+                result[f"score_CASSPAR-{c}"] = f.effects_scores_[c]
+            m = min(fits.values(), key=lambda f: f.effects_scores_[f.covariate_effects_])
             beta_hat["CASSPAR"] = unscale(m.coef_)
             Y_pred["CASSPAR"] = m.predict(Xte)
             A_hat["CASSPAR"] = m.adjacency_matrix_

@@ -18,13 +18,14 @@ import pandas as pd
 from run_one import METHODS
 from simulation import W_TYPE_LABELS
 
+EFFECTS = ("CASSPAR-common", "CASSPAR-local")  # common / location-specific covariate coefficients
 METRICS = {
-    "relerr_A.csv": ("A_relerr", ("CASSPAR-naive", "CASSPAR")),
-    "mae_beta.csv": ("beta_MAE", METHODS),
+    "relerr_A.csv": ("A_relerr", ("CASSPAR-naive", "CASSPAR") + EFFECTS),
+    "mae_beta.csv": ("beta_MAE", METHODS + EFFECTS),
     "mae_y.csv": ("y_MAE", METHODS),
     "rho_hat.csv": ("rho_hat", ("CASSPAR-naive", "CASSPAR")),
     "nnz.csv": ("nnz", ("CASSPAR",)),
-    "support.csv": ("", ("radius_CASSPAR", "bic_CASSPAR", "zero_CASSPAR", "sub_CASSPAR")),
+    "support.csv": ("", ("radius_CASSPAR", "bic_CASSPAR", "zero_CASSPAR", "sub_CASSPAR", "common_CASSPAR")),
 }
 
 
@@ -60,6 +61,8 @@ def aggregate_results(results_dir, out_dir):
         df["bic_CASSPAR"] = np.where(df["support_CASSPAR"].isna(), np.nan, (df["support_CASSPAR"] == "bic").astype(float))
         df["sub_CASSPAR"] = (df["disturbances_CASSPAR"] == "sub").astype(float)
         df["zero_CASSPAR"] = (df["nnz_CASSPAR"] == 0).astype(float)
+    if "effects_CASSPAR" in df:
+        df["common_CASSPAR"] = (df["effects_CASSPAR"] == "common").astype(float)
     for fname, (prefix, methods) in METRICS.items():
         table = aggregate(df, prefix, methods)
         if len(table):
