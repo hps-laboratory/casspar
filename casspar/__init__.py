@@ -7,4 +7,4 @@ from .casspar import CASSPAR, candidate_radii, is_sub_gaussian, neighbor_mask, p
 __all__ = ["CASSPAR", "candidate_radii", "neighbor_mask", "prune_bic", "quasi_ml", "is_sub_gaussian",
            "select_support"]
 
-__version__ = "1.1.0"
+__version__ = "1.3.0"

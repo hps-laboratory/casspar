@@ -1,4 +1,4 @@
-"""CASSPAR: Causal Structure Search for the Spatial Autoregressive Model (version 1.1).
+"""CASSPAR: Causal Structure Search for the Spatial Autoregressive Model (version 1.3).
 
 Model, for every sample n:
 
@@ -11,13 +11,13 @@ and A has a zero diagonal with sum_j |a_ij| < 1 for every row.
 Estimation (see :class:`CASSPAR`):
 
 1. Spatial structure. The disturbances e = (I - A) y - [x_i' b_i]_i are fitted by
-   quasi-maximum likelihood jointly in A, the coefficients b_i of the covariates of
-   each location and the scales sigma_i, with A restricted to a candidate support.
+   quasi-maximum likelihood jointly in A, the coefficients b_i of the covariates
+   and the scales sigma_i, with A restricted to a candidate support.
    The candidate supports are the pairs of locations within a distance d, for a few
    values of d, and the subsets of them chosen by BIC; the support is selected by
-   blocked cross-validation of the held-out quasi-likelihood. The b_i are nuisance
-   parameters: they are not restricted to be equal, so A does not depend on the
-   covariates having the same effect at all locations.
+   blocked cross-validation of the held-out quasi-likelihood. The same score decides
+   whether the b_i are common to all locations (more accurate if the covariates have
+   the same effect everywhere) or free (A does not depend on that assumption).
 2. Coefficients. beta and alpha are estimated by least squares of (I - A) y
    on [1, X].
 
@@ -56,9 +56,25 @@ class CASSPAR:
         G of the quasi-likelihood: u^4 / 4 for ``"sub"`` (negative, e.g. uniform) and
         log cosh u for ``"super"`` (positive). The theory of the paper takes the sign as
         known; ``"auto"`` estimates it from the data (:func:`is_sub_gaussian`).
+    covariate_effects : {"auto", "common", "local"}, optional (default="auto")
+        Coefficients of the covariates while A is estimated: common to all locations,
+        or free at each location (``"local"``, version 1.1). ``"auto"`` fits both and keeps
+        the one with the smaller cross-validation score. ``"common"`` is sensitive to small
+        differences among the locations when the covariates explain most of the variance.
+
+    Attributes
+    ----------
+    covariate_effects_ : str
+        The choice used, ``"common"`` or ``"local"``. If it is ``"local"``, ``coef_`` is only
+        an average over the locations.
+    effects_scores_ : dict
+        Cross-validation score of each choice.
     """
 
-    def __init__(self, coords=None, cv_folds=3, samples_per_candidate=12.0, max_radii=5, disturbances="auto"):
+    def __init__(self, coords=None, cv_folds=3, samples_per_candidate=12.0, max_radii=5, disturbances="auto",
+                 covariate_effects="auto"):
+        if covariate_effects not in ("auto", "common", "local"):
+            raise ValueError('covariate_effects must be "auto", "common" or "local".')
         if disturbances not in ("auto", "sub", "super"):
             raise ValueError('disturbances must be "auto", "sub" or "super".')
         self._coords = None if coords is None else np.asarray(coords, dtype=float)
@@ -66,6 +82,7 @@ class CASSPAR:
         self._samples_per_candidate = float(samples_per_candidate)
         self._max_radii = int(max_radii)
         self._disturbances = disturbances
+        self._covariate_effects = covariate_effects
         self._A = None
         self._coef = None
         self._intercept = None
@@ -90,10 +107,15 @@ class CASSPAR:
             raise ValueError("Y is constant.")
         Xc = X - X.mean(axis=0)
         sx = Xc.std(axis=(0, 1))
-        sel = select_support((Y - Y.mean(axis=0)) / scale, Xc / np.where(sx > 0, sx, 1.0), self._coords,
-                             cv_folds=self._cv_folds, samples_per_candidate=self._samples_per_candidate,
-                             max_radii=self._max_radii,
-                             sub_gaussian=None if self._disturbances == "auto" else self._disturbances == "sub")
+        Yc, Xc = (Y - Y.mean(axis=0)) / scale, Xc / np.where(sx > 0, sx, 1.0)
+        effects = ("common", "local") if self._covariate_effects == "auto" else (self._covariate_effects,)
+        fits = {c: select_support(Yc, Xc, self._coords, cv_folds=self._cv_folds,
+                                  samples_per_candidate=self._samples_per_candidate, max_radii=self._max_radii,
+                                  sub_gaussian=None if self._disturbances == "auto" else self._disturbances == "sub",
+                                  common=c == "common") for c in effects}
+        self.effects_scores_ = {c: min(f["scores"].values(), default=np.inf) for c, f in fits.items()}
+        self.covariate_effects_ = min(self.effects_scores_, key=self.effects_scores_.get)
+        sel = fits[self.covariate_effects_]
         A = sel["adjacency"]
         coef, intercept = _coefficients(Y, X, A)
         self._A, self._coef, self._intercept, self._selection = A, coef, intercept, sel
@@ -221,17 +243,28 @@ def _local_effects(X, b):
     return np.einsum("npk,pk->np", X, b)
 
 
-def quasi_ml(Y, X, support, A_init=None, sub_gaussian=False, maxiter=2000):
+def _effects(X, b):
+    """x_i' b_i for b of length K (common to all locations) or P * K."""
+    P, K = X.shape[1:]
+    return X @ b if len(b) == K and P > 1 else _local_effects(X, b.reshape(P, K))
+
+
+def _by_location(b, P, K):
+    return np.tile(b, (P, 1)) if len(b) == K else b.reshape(P, K)
+
+
+def quasi_ml(Y, X, support, A_init=None, sub_gaussian=False, maxiter=2000, common=True):
     """Joint quasi-ML of y_i = sum_j a_ij y_j + x_i' b_i + e_i, with A restricted to ``support`` and |a_ij| <= 1.
 
     Y (N, P) and X (N, P, K) must be centered at every location. The density of
     e_i / sigma_i is taken proportional to exp(-u^4 / 4) (sub-Gaussian) or
-    1 / cosh(u) (super-Gaussian). Returns ``(A, b, sigma, nll)``: b has shape (P, K) and
+    1 / cosh(u) (super-Gaussian). With ``common`` the coefficients b_i are equal at all
+    locations, otherwise they are free (version 1.1). Returns ``(A, b, sigma, nll)``: b has shape (P, K) and
     nll is the negative quasi-log-likelihood per sample (constant omitted).
     """
     N, P, K = X.shape
     idx = np.where(support & ~np.eye(P, dtype=bool))
-    na, nb = len(idx[0]), P * K
+    na, nb = len(idx[0]), K if common else P * K
     A0 = np.zeros((P, P))
     if A_init is not None:
         A0[idx] = np.clip(A_init[idx], -1.0, 1.0)
@@ -245,28 +278,31 @@ def quasi_ml(Y, X, support, A_init=None, sub_gaussian=False, maxiter=2000):
         sign, logdet = np.linalg.slogdet(B)
         if sign <= 0:
             return 1e10, np.zeros_like(theta)
-        U = (Y - Y @ A.T - _local_effects(X, theta[na:na + nb].reshape(P, K))) / sig
+        U = (Y - Y @ A.T - _effects(X, theta[na:na + nb])) / sig
         G, dG = _G(U, sub_gaussian)
         D = dG / sig / N
         gA = np.linalg.inv(B).T - D.T @ Y
-        gb = -np.einsum("npk,np->pk", X, D)
+        gb = -(X.reshape(-1, K).T @ D.ravel() if common else np.einsum("npk,np->pk", X, D))
         return -logdet + s.sum() + G.mean(0).sum(), np.concatenate([gA[idx], gb.ravel(), 1.0 - (dG * U).mean(0)])
 
     # b and sigma are started from least squares given the initial A
     E0 = Y - Y @ A0.T
-    b0 = np.stack([np.linalg.lstsq(X[:, i], E0[:, i], rcond=None)[0] for i in range(P)])
-    E0 = E0 - _local_effects(X, b0)
+    if common:
+        b0 = np.linalg.lstsq(X.reshape(-1, K), E0.ravel(), rcond=None)[0]
+    else:
+        b0 = np.stack([np.linalg.lstsq(X[:, i], E0[:, i], rcond=None)[0] for i in range(P)]).ravel()
+    E0 = E0 - _effects(X, b0)
     s0 = np.log(E0.std(0) + 1e-12)
     if np.any(A0):  # restart from an earlier fit: minimize without the box in whitened coordinates (faster)
-        fit = _whitened_fit(f, idx, A0, b0, s0, Y, X, maxiter)
+        fit = (_whitened_fit_common if common else _whitened_fit)(f, idx, A0, b0, s0, Y, X, maxiter)
         if np.abs(fit[0]).max() < 1:
             return fit
-    theta0 = np.concatenate([A0[idx], b0.ravel(), s0])
+    theta0 = np.concatenate([A0[idx], b0, s0])
     res = minimize(f, theta0, jac=True, method="L-BFGS-B",
                    bounds=[(-1.0, 1.0)] * na + [(None, None)] * (nb + P), options=dict(maxiter=maxiter))
     A = np.zeros((P, P))
     A[idx] = res.x[:na]
-    return A, res.x[na:na + nb].reshape(P, K), np.exp(res.x[na + nb:]), float(res.fun)
+    return A, _by_location(res.x[na:na + nb], P, K), np.exp(res.x[na + nb:]), float(res.fun)
 
 
 def _whitened_fit(f, idx, A0, b0, s0, Y, X, maxiter):
@@ -294,7 +330,7 @@ def _whitened_fit(f, idx, A0, b0, s0, Y, X, maxiter):
         T[i, :q, :q] = np.linalg.inv(L).T / d[:, None] * np.exp(s0[i])
     used = where >= 0
     n = int(used.sum())
-    theta0 = np.concatenate([A0[idx], b0.ravel(), s0])
+    theta0 = np.concatenate([A0[idx], b0, s0])
 
     def to_theta(t):
         phi = np.zeros((P, m))
@@ -317,18 +353,61 @@ def _whitened_fit(f, idx, A0, b0, s0, Y, X, maxiter):
     return A, theta[na:n].reshape(P, K), np.exp(theta[n:]), float(res.fun)
 
 
-def is_sub_gaussian(Y, X, support):
+def _whitened_fit_common(f, idx, A0, b0, s0, Y, X, maxiter):
+    """:func:`_whitened_fit` for coefficients common to all locations.
+
+    The elements of each row of A are whitened, and the common coefficients are replaced
+    by their deviations from the weighted least-squares solution given A.
+    """
+    N, P, K = X.shape
+    na = len(idx[0])
+    w = np.exp(-2 * s0)
+    H = np.einsum("npk,npl,p->kl", X, X, w, optimize=True) / N
+    Tb = np.linalg.inv(np.linalg.cholesky(H + 1e-10 * np.trace(H) / K * np.eye(K))).T
+    XY = np.einsum("npk,nq->pqk", X, Y, optimize=True) / N
+    M = Tb @ (Tb.T @ (XY[idx] * w[idx[0], None]).T)  # d b / d a = -M
+    rows = [np.flatnonzero(idx[0] == i) for i in range(P)]
+    Ts = []
+    for i, k in enumerate(rows):
+        C = Y[:, idx[1][k]].T @ Y[:, idx[1][k]] / N
+        C = C + 1e-10 * np.trace(C) / max(len(k), 1) * np.eye(len(k))
+        Ts.append(np.linalg.inv(np.linalg.cholesky(C)).T * np.exp(s0[i]) if len(k) else C)
+    theta0 = np.concatenate([A0[idx], b0, s0])
+
+    def to_theta(t):
+        da = np.zeros(na)
+        for k, T in zip(rows, Ts):
+            da[k] = T @ t[k]
+        return np.concatenate([theta0[:na] + da, b0 - M @ da + Tb @ t[na:na + K], t[na + K:]])
+
+    def g(t):
+        val, grad = f(to_theta(t))
+        ga, gb = grad[:na] - M.T @ grad[na:na + K], grad[na:na + K]
+        out = np.empty_like(t)
+        for k, T in zip(rows, Ts):
+            out[k] = T.T @ ga[k]
+        out[na:na + K], out[na + K:] = Tb.T @ gb, grad[na + K:]
+        return val, out
+
+    res = minimize(g, np.r_[np.zeros(na + K), s0], jac=True, method="L-BFGS-B", options=dict(maxiter=maxiter, maxcor=20))
+    theta = to_theta(res.x)
+    A = np.zeros((P, P))
+    A[idx] = theta[:na]
+    return A, np.tile(theta[na:na + K], (P, 1)), np.exp(theta[na + K:]), float(res.fun)
+
+
+def is_sub_gaussian(Y, X, support, common=True):
     """Sign of the excess kurtosis of the disturbances: True if it is negative on average over the locations.
 
     The disturbances are estimated by :func:`quasi_ml` with G = log cosh on ``support``.
     This is a practical rule; the consistency proof takes the sign as known.
     """
-    A, b, _, _ = quasi_ml(Y, X, support, None, sub_gaussian=False)
+    A, b, _, _ = quasi_ml(Y, X, support, None, sub_gaussian=False, common=common)
     E = Y - Y @ A.T - _local_effects(X, b)
     return bool(np.mean((E / E.std(0)) ** 4) - 3 < 0)
 
 
-def prune_bic(A0, Y, X, sub_gaussian=False, n_thresholds=15, n_refine=12):
+def prune_bic(A0, Y, X, sub_gaussian=False, n_thresholds=15, n_refine=12, common=True):
     """Subset of the support of A0 chosen by BIC along a threshold path.
 
     For thresholds at quantiles of |a_ij| (and refined around the best one),
@@ -345,7 +424,7 @@ def prune_bic(A0, Y, X, sub_gaussian=False, n_thresholds=15, n_refine=12):
 
     def evaluate(t, A_prev):
         S = S0 & (np.abs(A0) > t)
-        A, _, _, nll = quasi_ml(Y, X, S, np.where(A_prev != 0, A_prev, A0) * S, sub_gaussian, maxiter=500)
+        A, _, _, nll = quasi_ml(Y, X, S, np.where(A_prev != 0, A_prev, A0) * S, sub_gaussian, maxiter=500, common=common)
         ok = np.abs(A).max() < 1 - 1e-6 if S.any() else True
         fits[t] = (2 * N * nll + S.sum() * np.log(N) if ok else np.inf, A)
         return A
@@ -367,24 +446,24 @@ def prune_bic(A0, Y, X, sub_gaussian=False, n_thresholds=15, n_refine=12):
     return min(fits.values(), key=lambda v: v[0])[1]
 
 
-def _candidates(Y, X, masks, sub_gaussian):
+def _candidates(Y, X, masks, sub_gaussian, common=True):
     """Quasi-ML fit on each mask (started from A = 0) and its BIC subset."""
     P = Y.shape[1]
     out = {}
     for d, M in masks.items():
-        A = quasi_ml(Y, X, M, None, sub_gaussian)[0]
+        A = quasi_ml(Y, X, M, None, sub_gaussian, common=common)[0]
         if np.abs(A).max() >= 1 - 1e-6:  # the box is reached: Assumption 3 cannot be met with these data
             A = np.zeros((P, P))
             out[(d, "all")], out[(d, "bic")] = A, A
             continue
         out[(d, "all")] = A
-        out[(d, "bic")] = prune_bic(A, Y, X, sub_gaussian) if np.any(A) else A
+        out[(d, "bic")] = prune_bic(A, Y, X, sub_gaussian, common=common) if np.any(A) else A
     return out
 
 
-def _heldout_nll(train, valid, A, sub_gaussian):
+def _heldout_nll(train, valid, A, sub_gaussian, common=True):
     """Held-out quasi-negative-log-likelihood of the support of A, with A, b and sigma fitted on ``train``."""
-    A, b, sig, _ = quasi_ml(*train, A != 0, A, sub_gaussian)
+    A, b, sig, _ = quasi_ml(*train, A != 0, A, sub_gaussian, common=common)
     sign, logdet = np.linalg.slogdet(np.eye(len(A)) - A)
     if sign <= 0:
         return np.inf
@@ -393,7 +472,8 @@ def _heldout_nll(train, valid, A, sub_gaussian):
     return float(-logdet + np.log(sig).sum() + G.mean(0).sum())
 
 
-def select_support(Y, X, coords=None, cv_folds=3, samples_per_candidate=12.0, max_radii=5, sub_gaussian=None):
+def select_support(Y, X, coords=None, cv_folds=3, samples_per_candidate=12.0, max_radii=5, sub_gaussian=None,
+                   common=True):
     """Estimate A from the centered Y and X, choosing the support by blocked cross-validation.
 
     Candidate supports: for each distance d of :func:`candidate_radii` (all pairs
@@ -414,17 +494,17 @@ def select_support(Y, X, coords=None, cv_folds=3, samples_per_candidate=12.0, ma
             return {"adjacency": np.zeros((P, P)), "radius": None, "support": None, "scores": {},
                     "sub_gaussian": bool(sub_gaussian)}
         masks = {float(d): neighbor_mask(coords, d) for d in radii}
-    sub = is_sub_gaussian(Y, X, next(iter(masks.values()))) if sub_gaussian is None else bool(sub_gaussian)
+    sub = is_sub_gaussian(Y, X, next(iter(masks.values())), common) if sub_gaussian is None else bool(sub_gaussian)
     blocks = np.array_split(np.arange(N), cv_folds)
     scores = {}
     for k in range(cv_folds):
         tr = np.concatenate([b for j, b in enumerate(blocks) if j != k])
         train, valid = (Y[tr], X[tr]), (Y[blocks[k]], X[blocks[k]])
-        for c, A in _candidates(*train, masks, sub).items():
-            scores.setdefault(c, []).append(_heldout_nll(train, valid, A, sub))
+        for c, A in _candidates(*train, masks, sub, common).items():
+            scores.setdefault(c, []).append(_heldout_nll(train, valid, A, sub, common))
     scores = {c: float(np.mean(v)) for c, v in scores.items()}
     best = min(scores, key=scores.get)
-    A = _candidates(Y, X, {best[0]: masks[best[0]]}, sub)[best]
+    A = _candidates(Y, X, {best[0]: masks[best[0]]}, sub, common)[best]
     if not np.any(A):
         warnings.warn("The estimate of A is zero (the fit reached |a_ij| = 1 or no pair was selected).")
     return {"adjacency": A, "radius": best[0], "support": best[1], "scores": scores, "sub_gaussian": sub}

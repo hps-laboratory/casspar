@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0 (unreleased; based on 1.1.0, not on 1.2.0)
+
+- New option `covariate_effects`: the coefficients of the covariates in the A step are common to all locations (`"common"`, proposed by R. Tanaka for 1.2.0), free at each location (`"local"`, version 1.1), or chosen by the cross-validation score (`"auto"`, default).
+
+Preliminary check (spatially dependent covariates): `"common"` reduced the median RE of A in 35 of 36 conditions of the revision grid (10 seeds). If the true coefficients vary by 5% among the locations and sd(X beta) / sd(e) = 10, its RE rises from 0.02 to 0.33 (Type 4, P = 49, N = 800, 8 seeds), whereas `"local"` is unaffected; the cross-validation score chose `"local"` in all of these runs. The results in `data_v1_1/` are those of version 1.1.
+
 ## 1.1.0 (2026-12-22): joint quasi-likelihood instead of the residualization
 
 - A, location-specific coefficients gamma_i of the covariates (nuisance) and the scales are estimated jointly by quasi-ML of e = (I - A) y - [gamma_i' x_i]_i. The regression of y on the covariates of all locations (`residualize`, N > PK + 1) is removed. Everything else is unchanged: |a_ij| <= 1, start from A = 0, candidate supports M_d and their BIC subsets, 3-fold blocked cross-validation, A = 0 if the box is reached, beta by least squares of (I - A) y.
