@@ -12,7 +12,7 @@ $$
 
 $A$ (the spatial weight matrix scaled by $\rho$) is regarded as the weighted adjacency matrix of a causal graph, which may be cyclic, and it is estimated from data together with $\beta$.
 
-## Method (version 1.1)
+## Method (version 1.3)
 
 **Step 1: spatial structure.** The disturbances $e_i = y_i - \sum_j a_{ij} y_j - \gamma_i^\top x_i$ (all variables centered at each location) are fitted by quasi-maximum likelihood **jointly** in $A$, the coefficients $\gamma_i$ of the covariates of each location, and the scales $\sigma_i$:
 
@@ -20,13 +20,14 @@ $$
 \min_{A,\Gamma,\sigma}\; -\log|\det(I-A)| + \sum_i \Bigl\{\log\sigma_i + \frac{1}{N}\sum_n G(e_i^{[n]}/\sigma_i)\Bigr\},
 $$
 
-with $|a_{ij}| \le 1$ and $A$ restricted to a candidate support, started from $A = 0$ (L-BFGS-B). $\gamma_i$ are nuisance parameters (true value $\beta$); they are not restricted to be equal.
+with $|a_{ij}| \le 1$ and $A$ restricted to a candidate support, started from $A = 0$ (L-BFGS-B). $\gamma_i$ are nuisance parameters (true value $\beta$).
 
 - $G(u) = u^4/4$ for sub-Gaussian disturbances (negative excess kurtosis) and $\log\cosh u$ for super-Gaussian ones. The theory takes the sign as known (`disturbances="sub"` or `"super"`); by default (`"auto"`) it is estimated from the disturbances of a first fit with $\log\cosh$ on the smallest candidate support.
 - With `coords`, the candidate supports are the pairs within a distance $d$ (locality), for at most 5 distances $d$ whose mean number of candidates per location is at most $N/12$, and, for each $d$, the subset chosen by BIC along a threshold path. The support is selected by 3-fold blocked cross-validation of the held-out quasi-likelihood. Without `coords`, the candidates are all pairs and their BIC subset.
+- `covariate_effects` decides whether the $\gamma_i$ are common to all locations (`"common"`) or free (`"local"`). By default (`"auto"`), both are fitted and the one with the smaller cross-validation score is kept (`covariate_effects_`). Common coefficients are more accurate if the covariates have the same effect everywhere, but small differences among the locations are absorbed into $\hat A$.
 - If the selected fit reaches $|a_{ij}| = 1$, which is impossible under Assumption 3 below, $\hat A = 0$ is returned with a warning.
 
-Version 1.0 first regressed $y$ on the covariates of all locations (`n_locations * n_covariates` coefficients per location) and then estimated $A$ from the residuals. That needs $N > PK + 1$ and fails when $N$ is not much larger than $PK$, because the residuals have few degrees of freedom and become nearly Gaussian. The joint fit has only $K$ covariate coefficients per location.
+Version 1.0 first regressed $y$ on the covariates of all locations (`n_locations * n_covariates` coefficients per location) and then estimated $A$ from the residuals. That needs $N > PK + 1$ and fails when $N$ is not much larger than $PK$, because the residuals have few degrees of freedom and become nearly Gaussian. The joint fit has at most $K$ covariate coefficients per location.
 
 **Step 2: coefficients.** $\beta$ and $\alpha$ are estimated by least squares of $(I - \hat A) y$ on $[1, X]$. No instruments are needed because $\hat A$ is consistent.
 
@@ -79,7 +80,7 @@ model.disturbances_           # "sub" or "super" (sign of the kurtosis used for 
 model.predict(X_new)          # (I - A)^{-1} (X beta + alpha)
 ```
 
-[examples/quickstart.py](examples/quickstart.py) fits a 5 × 5 grid with queen contiguity (cyclic) and spatially dependent covariates ($N = 2000$): the relative error of $\hat A$ is 0.077 (0.120 with version 1.0), and $\hat\beta = (1.255, -1.316, 6.379)$ against $\beta = (1.257, -1.321, 6.404)$.
+[examples/quickstart.py](examples/quickstart.py) fits a 5 × 5 grid with queen contiguity (cyclic) and spatially dependent covariates ($N = 2000$): the relative error of $\hat A$ is 0.066, and $\hat\beta = (1.253, -1.315, 6.372)$ against $\beta = (1.257, -1.321, 6.404)$.
 
 ## Numerical example (revised paper)
 
@@ -88,22 +89,22 @@ bash run_mac.sh check     # test, a few minutes
 bash run_mac.sh           # everything, 200 seeds (macOS or Linux)
 ```
 
-`run_mac.sh` prepares the environment of `uv.lock` in `.venv`, runs the steps below in parallel, and packs the results into `casspar_v1.1_results.zip`. It can be interrupted; the same command resumes. The 200 seeds need about 40 core hours. The steps can also be run one by one:
+`run_mac.sh` prepares the environment of `uv.lock` in `.venv`, runs the steps below in parallel, and packs the results into `casspar_v1.3_results.zip`. It can be interrupted; the same command resumes. The 200 seeds needed about 40 core hours with version 1.1; version 1.3 fits both types of coefficients and needs about 2 to 4 times as much. The steps can also be run one by one:
 
 ```bash
 cd experiments
 python monte_carlo.py revision --methods CASSPAR --n-jobs 8   # 4 types x P {9,25,49} x T {400,1000,2000} x X {indep, spatial}, 200 seeds
 python monte_carlo.py large_t --methods CASSPAR --n-jobs 8    # P = 25, T = 6000
 python small_sample.py --n-seeds 200 --n-jobs 8               # P = 49, K = 4, N = 280
-python finalize.py revision large_t                           # aggregate, add the baselines of data_v1 -> data_v1_1/
-python make_paper.py                                          # figures and table of the paper -> paper_v1_1/
+python finalize.py revision large_t                           # aggregate, add the baselines of data_v1 -> data_v1_3/
+python make_paper.py                                          # figures and table of the paper -> paper_v1_3/
 ```
 
 The baselines do not depend on the version of CASSPAR; their aggregates over the same 200 data sets are taken from `data_v1/`. `monte_carlo.py` without `--methods` recomputes them.
 
 `run_one.py` runs one setting. The baselines are LR (least squares of $y$ on $X$, pooled over locations), LiNGAM (DirectLiNGAM applied to $[X, y]$, pooled over locations) and CASSPAR-naive (version 0.1 of the first submission: DirectLiNGAM applied to $y$, then 2SLS; reproduced by `experiments/legacy`).
 
-Results of version 1.1 (200 repetitions; medians; spatially dependent covariates; relative error of $\hat A$ and MAE of $\hat\beta$; all conditions in `experiments/data_v1_1/`, figures in `experiments/paper_v1_1/`):
+**The 200 repetitions have not been recomputed with version 1.3.** Results of version 1.1, which corresponds to `covariate_effects="local"` (200 repetitions; medians; spatially dependent covariates; relative error of $\hat A$ and MAE of $\hat\beta$; all conditions in `experiments/data_v1_1/`, figures in `experiments/paper_v1_1/`):
 
 | Setting | RE, CASSPAR-naive | RE, CASSPAR | MAE, LR | MAE, CASSPAR-naive | MAE, CASSPAR |
 |---|---|---|---|---|---|
@@ -114,6 +115,35 @@ Results of version 1.1 (200 repetitions; medians; spatially dependent covariates
 | Type 3 (queen, cyclic), $P=25$, $T=6000$ | 4.71 | 0.039 | 13.28 | 7.78 | 0.006 |
 
 CASSPAR has the smallest median RE and MAE in all 72 conditions of the revision grid. With $T = 400$, it missed the distant edges of the hub of Type 4 in 5 to 49% of the repetitions. The results of version 1.0 are kept in `experiments/data_v1/` and `experiments/paper_v1/`.
+
+### Common or location-specific coefficients
+
+`python covariate_effects.py`: the true coefficients vary among the locations with a coefficient of variation $h$; median relative error of $\hat A$ over 8 repetitions, $P=49$ (`experiments/data_v1_3/heterogeneity.csv`):
+
+| Setting | $h$ | common | local | auto |
+|---|---|---|---|---|
+| Type 4, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0 | 0.023 | 0.030 | 0.023 |
+| Type 4, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.05 | 0.333 | 0.029 | 0.029 |
+| Type 4, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.1 | 0.541 | 0.029 | 0.029 |
+| Type 4, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.2 | 0.754 | 0.031 | 0.031 |
+| Type 4, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.4 | 1.311 | 0.030 | 0.030 |
+| Type 3, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0 | 0.090 | 0.125 | 0.090 |
+| Type 3, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.05 | 0.213 | 0.125 | 0.125 |
+| Type 3, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.1 | 0.472 | 0.124 | 0.124 |
+| Type 3, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.2 | 1.013 | 0.122 | 0.122 |
+| Type 3, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.4 | 1.160 | 0.118 | 0.118 |
+| Type 4, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0 | 0.186 | 0.196 | 0.186 |
+| Type 4, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.05 | 0.197 | 0.196 | 0.197 |
+| Type 4, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.1 | 0.227 | 0.195 | 0.212 |
+| Type 4, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.2 | 0.356 | 0.191 | 0.191 |
+| Type 4, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.4 | 0.589 | 0.191 | 0.191 |
+| Type 3, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0 | 0.305 | 0.325 | 0.305 |
+| Type 3, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.05 | 0.309 | 0.325 | 0.309 |
+| Type 3, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.1 | 0.316 | 0.326 | 0.316 |
+| Type 3, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.2 | 0.340 | 0.328 | 0.328 |
+| Type 3, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.4 | 0.454 | 0.330 | 0.330 |
+
+With equal effects ($h=0$), `"common"` had a smaller median error than version 1.1 in all 36 conditions of the revision grid with spatially dependent covariates (10 repetitions; the median of the paired ratios was below 1 in 35 of them; `experiments/data_v1_3/common_vs_local.csv`).
 
 ### Small samples
 

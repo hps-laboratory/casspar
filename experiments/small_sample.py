@@ -2,7 +2,7 @@
 
 P = 49, K = 4 and N = 280, so that N is close to P K = 196, and sd(X beta) / sd(e) = 0.5 or 1 (the
 examples of ``monte_carlo.py`` have about 10). Spatially smooth covariates, uniform disturbances.
-All samples are used for the estimation. Writes the medians to ``data_v1_1/small_sample_spc<value>.csv``.
+All samples are used for the estimation. Writes the medians to ``data_v1_3/small_sample_spc<value>.csv``.
 
 Usage::  python small_sample.py [--n-seeds 20] [--n-jobs 2] [--samples-per-candidate 12]
 """
@@ -50,7 +50,7 @@ if __name__ == "__main__":
     r = pd.DataFrame(Parallel(a.n_jobs)(delayed(run)(*c, a.samples_per_candidate) for c in product(sim.W_TYPES, (0.5, 1.0), range(a.n_seeds))))
     g = r.groupby(["type", "snr"])
     out = g[["RE", "beta_MAE_rel", "radius"]].median().join(g[["zero", "sub_chosen"]].mean()).join(g.size().rename("n_seed"))
-    path = Path(__file__).resolve().parent / "data_v1_1" / f"small_sample_spc{a.samples_per_candidate:g}.csv"
+    path = Path(__file__).resolve().parent / "data_v1_3" / f"small_sample_spc{a.samples_per_candidate:g}.csv"
     path.parent.mkdir(exist_ok=True)
     out.round(4).to_csv(path)
     print(out.round(3).to_string())

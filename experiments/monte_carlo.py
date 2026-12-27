@@ -1,7 +1,7 @@
-"""Monte Carlo simulation of the numerical examples (version 1.1).
+"""Monte Carlo simulation of the numerical examples (version 1.3).
 
 Runs ``run_one`` for every (W_type, P, T, x_spatial, seed) of a grid and appends one JSON line per run
-to ``results/v1_1_<grid>/results.jsonl``; finished runs are skipped, so an interrupted run resumes.
+to ``results/v1_3_<grid>/results.jsonl``; finished runs are skipped, so an interrupted run resumes.
 
 Usage::
 
@@ -62,7 +62,7 @@ if __name__ == "__main__":
     g = GRIDS[a.grid]
     types = a.types.split(",") if a.types else g["W_type"]
     x_spatial = [float(v) for v in a.x_spatial.split(",")] if a.x_spatial else g["x_spatial"]
-    out = HERE / "results" / (f"v1_1_{a.grid}" + (f"_{a.tag}" if a.tag else ""))
+    out = HERE / "results" / (f"v1_3_{a.grid}" + (f"_{a.tag}" if a.tag else ""))
     out.mkdir(parents=True, exist_ok=True)
     path = out / "results.jsonl"
     done = {}

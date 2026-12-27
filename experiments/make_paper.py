@@ -1,10 +1,10 @@
-"""Figures and LaTeX table bodies of Section 3 and Supplementary Fig. S1 (version 1.1).
+"""Figures and LaTeX table bodies of Section 3 and Supplementary Fig. S1 (version 1.3).
 
 Usage::
 
     python make_paper.py        # after monte_carlo.py (revision, large_t) and finalize.py
 
-Writes to ``paper_v1_1``.
+Writes to ``paper_v1_3``.
 """
 
 import warnings
@@ -24,7 +24,7 @@ from simulation import W_TYPES  # noqa: E402
 
 warnings.filterwarnings("ignore")
 HERE = Path(__file__).resolve().parent
-DATA, OUT = HERE / "data_v1_1", HERE / "paper_v1_1"
+DATA, OUT = HERE / "data_v1_3", HERE / "paper_v1_3"
 TYPES = tuple(plotting.W_TYPE_LABELS[w] for w in W_TYPES)
 X_NAME = {0.0: "Xindep", 1.5: "Xspatial"}
 

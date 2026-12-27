@@ -4,7 +4,9 @@
 
 - New option `covariate_effects`: the coefficients of the covariates in the A step are common to all locations (`"common"`, proposed by R. Tanaka for 1.2.0), free at each location (`"local"`, version 1.1), or chosen by the cross-validation score (`"auto"`, default).
 
-Preliminary check (spatially dependent covariates): `"common"` reduced the median RE of A in 35 of 36 conditions of the revision grid (10 seeds). If the true coefficients vary by 5% among the locations and sd(X beta) / sd(e) = 10, its RE rises from 0.02 to 0.33 (Type 4, P = 49, N = 800, 8 seeds), whereas `"local"` is unaffected; the cross-validation score chose `"local"` in all of these runs. The results in `data_v1_1/` are those of version 1.1.
+Preliminary check (spatially dependent covariates): `"common"` reduced the median RE of A in all 36 conditions of the revision grid (10 seeds). If the true coefficients vary by 5% among the locations and sd(X beta) / sd(e) = 10, its RE rises from 0.02 to 0.33 (Type 4, P = 49, N = 800, 8 seeds), whereas `"local"` is unaffected; the cross-validation score chose `"local"` in all of these runs. The results in `data_v1_1/` are those of version 1.1. The scripts now write to `data_v1_3/` and `paper_v1_3/`; the 200 seeds have not been recomputed. New `experiments/covariate_effects.py`.
+
+If the disturbances share a common factor, all versions report a false source location, and the choice between common and local coefficients does not prevent it; `rho_` >= 1 is a warning sign.
 
 ## 1.1.0 (2026-12-22): joint quasi-likelihood instead of the residualization
 

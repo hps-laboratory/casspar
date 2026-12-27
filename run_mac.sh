@@ -1,5 +1,5 @@
 #!/bin/bash
-# Recompute the numerical example of the paper with CASSPAR 1.1 (macOS or Linux).
+# Recompute the numerical example of the paper with CASSPAR 1.3 (macOS or Linux).
 #
 #   bash run_mac.sh            all steps: 200 seeds
 #   bash run_mac.sh check      a test of a few minutes that everything works
@@ -37,9 +37,9 @@ if [ "$MODE" = check ]; then
     run monte_carlo.py check --n-seeds 5 --n-jobs "$JOBS" --methods LR,LiNGAM,CASSPAR-naive,CASSPAR
     "$PY" -c "
 from aggregate import load_results
-d = load_results('results/v1_1_check')
+d = load_results('results/v1_3_check')
 print(d.groupby('W_type')[['A_relerr_CASSPAR', 'beta_MAE_CASSPAR', 'beta_MAE_LR', 'elapsed_s']].median().round(3))
-assert len(d) == 20, 'some runs failed: see results/v1_1_check/results.jsonl'
+assert len(d) == 20, 'some runs failed: see results/v1_3_check/results.jsonl'
 print('OK')"
     exit 0
 fi
@@ -53,15 +53,15 @@ run small_sample.py --n-seeds "$SEEDS" --n-jobs "$JOBS"
 echo "== 4/4 tables and figures"
 "$PY" finalize.py revision large_t
 run make_paper.py
-ZIP="$PWD/../casspar_v1.1_results.zip"
+ZIP="$PWD/../casspar_v1.3_results.zip"
 rm -f "$ZIP"
 "$PY" - "$ZIP" <<'PY'
 import sys, zipfile
 from pathlib import Path
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
-    for d in ("results/v1_1_revision", "results/v1_1_large_t", "data_v1_1", "paper_v1_1"):
+    for d in ("results/v1_3_revision", "results/v1_3_large_t", "data_v1_3", "paper_v1_3"):
         for p in sorted(Path(d).rglob("*")):
             if p.is_file():
                 z.write(p)
 PY
-echo "== finished: casspar_v1.1_results.zip"
+echo "== finished: casspar_v1.3_results.zip"
