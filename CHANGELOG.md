@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.0 (unreleased)
+
+- Replace location-specific covariate coefficients with a common set estimated by pooled least squares for each trial A.
+- Enforce Assumption 3 by adding a log barrier that keeps the sum of absolute values in each row of A below one.
+- Replace distance-based edge selection with Lasso followed by adaptive Lasso. Use cross-validation to choose the first-stage penalty.
+
 ## 1.1.0 (2026-12-22): joint quasi-likelihood instead of the residualization
 
 - A, location-specific coefficients gamma_i of the covariates (nuisance) and the scales are estimated jointly by quasi-ML of e = (I - A) y - [gamma_i' x_i]_i. The regression of y on the covariates of all locations (`residualize`, N > PK + 1) is removed. Everything else is unchanged: |a_ij| <= 1, start from A = 0, candidate supports M_d and their BIC subsets, 3-fold blocked cross-validation, A = 0 if the box is reached, beta by least squares of (I - A) y.

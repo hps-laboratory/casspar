@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "casspar"
-version = "1.1.0"
+version = "1.2.0"
 description = "CASSPAR: Causal Structure Search for the Spatial Autoregressive Model"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.9"
 dependencies = [
     "numpy",
-    "scipy",
+    "scipy>=1.12",
     "scikit-learn",
 ]
 

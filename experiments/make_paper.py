@@ -1,10 +1,10 @@
-"""Figures and LaTeX table bodies of Section 3 and Supplementary Fig. S1 (version 1.1).
+"""Figures and LaTeX table bodies of Section 3 and Supplementary Fig. S1 (version 1.2).
 
 Usage::
 
     python make_paper.py        # after monte_carlo.py (revision, large_t) and finalize.py
 
-Writes to ``paper_v1_1``.
+Writes to ``paper_v1_2``.
 """
 
 import warnings
@@ -24,7 +24,7 @@ from simulation import W_TYPES  # noqa: E402
 
 warnings.filterwarnings("ignore")
 HERE = Path(__file__).resolve().parent
-DATA, OUT = HERE / "data_v1_1", HERE / "paper_v1_1"
+DATA, OUT = HERE / "data_v1_2", HERE / "paper_v1_2"
 TYPES = tuple(plotting.W_TYPE_LABELS[w] for w in W_TYPES)
 X_NAME = {0.0: "Xindep", 1.5: "Xspatial"}
 
@@ -101,7 +101,7 @@ def fig_S1():
         r = run_one(W_type="queen", P=25, T=T, seed=None, x_spatial=1.5, methods=("CASSPAR",), return_arrays=True)
         plotting.plot_W_heatmap(r["A_hat"]["CASSPAR"] / 0.7, ax)
         ax.set_title(f"$T = {T:,}$")
-        rows.append({"T": T, "RE": r["A_relerr_CASSPAR"], "radius": r["radius_CASSPAR"], "support": r["support_CASSPAR"]})
+        rows.append({"T": T, "RE": r["A_relerr_CASSPAR"], "lambda": r["lambda_CASSPAR"], "converged": r["converged_CASSPAR"]})
     fig.tight_layout()
     fig.savefig(OUT / "W_vs_T.pdf", bbox_inches="tight")
     plt.close(fig)
