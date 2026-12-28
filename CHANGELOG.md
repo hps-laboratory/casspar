@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.0 (unreleased; based on 1.3.0)
+
+Combines the distance-limited candidates of 1.3 with the adaptive Lasso without a distance limit, which R. Tanaka proposed for 1.2.0.
+
+- New candidate supports: `lasso_supports` (adaptive Lasso over all pairs, four values of lambda proportional to sqrt(log P / N)), alone and joined with the nearest neighbors. All candidates are fitted without a penalty and compared by the held-out quasi-likelihood. `long_range=False` leaves them out.
+- The second Lasso stage uses log(N P^2) / N instead of log(N) / N, because P (P - 1) pairs are searched. With log(N) / N, one to five false edges remained for T = 2,000 and doubled or tripled the error of Types 1 and 2.
+- The BIC subsets (`prune_bic`) are removed. In 13 small-sample conditions the estimates with and without them were almost always identical, and they took about two thirds of the time.
+- The estimate is no longer replaced by zero if |a_ij| = 1 is reached; `rho_` >= 1 gives a warning instead (requested by R. Tanaka).
+- `small_sample.py` has new scenarios (a source that affects all locations, common factor, varying coefficients), replaces `covariate_effects.py`, and resumes after an interruption.
+
+Why: R. Tanaka reported (2026-12-28) that 1.3 does not show the concentration near the boss in the injection-molding data. With a source that affects all locations, 1.3 cannot represent the distant edges (RE 0.95 for a 50:50 mixture with Type 3), whereas 1.2 finds them but misses most of the edges between neighbors (0.54) and overstates the share of the source; 1.4 gives 0.38 (5 seeds; `experiments/data_v1_4/preliminary.csv`).
+
 ## 1.3.0 (unreleased; based on 1.1.0, not on 1.2.0)
 
 - New option `covariate_effects`: the coefficients of the covariates in the A step are common to all locations (`"common"`, proposed by R. Tanaka for 1.2.0), free at each location (`"local"`, version 1.1), or chosen by the cross-validation score (`"auto"`, default).

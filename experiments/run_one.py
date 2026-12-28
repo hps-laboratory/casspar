@@ -5,7 +5,7 @@ Methods:
 * ``LR``: linear regression of y on X (pooled over locations).
 * ``LiNGAM``: DirectLiNGAM on [X, y] (pooled over locations).
 * ``CASSPAR-naive``: version 0.1 (DirectLiNGAM on Y itself, row-standardization, 2SLS); from ``legacy``.
-* ``CASSPAR``: version 1.3 (``casspar.CASSPAR`` with the coordinates of the grid); its two candidates are also
+* ``CASSPAR``: version 1.4 (``casspar.CASSPAR`` with the coordinates of the grid); its two candidates are also
   recorded as ``CASSPAR-common`` and ``CASSPAR-local``.
 
 Procedure: generate W, beta, Y and X (``simulation.py``); standardize X and Y (pooled); split the

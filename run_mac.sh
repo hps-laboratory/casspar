@@ -1,7 +1,9 @@
 #!/bin/bash
-# Recompute the numerical example of the paper with CASSPAR 1.3 (macOS or Linux).
+# Recompute the numerical example of the paper with CASSPAR 1.4 (macOS or Linux).
 #
 #   bash run_mac.sh            all steps: 200 seeds
+#   bash run_mac.sh grid       only the examples of the paper (revision grid and T = 6000)
+#   bash run_mac.sh small      only the small samples (near + source structures, common factor, varying coefficients)
 #   bash run_mac.sh check      a test of a few minutes that everything works
 #   JOBS=6 bash run_mac.sh     number of parallel runs (default: number of performance cores)
 #   SEEDS=50 bash run_mac.sh   fewer seeds; can be increased later, finished runs are kept
@@ -33,35 +35,40 @@ RUN=()
 if command -v caffeinate >/dev/null 2>&1; then RUN=(caffeinate -i); fi   # keeps the Mac awake
 run() { ${RUN[@]+"${RUN[@]}"} "$PY" "$@"; }
 
+case "$MODE" in all|grid|small|check) ;; *) echo "unknown option: $MODE"; exit 1 ;; esac
 if [ "$MODE" = check ]; then
     run monte_carlo.py check --n-seeds 5 --n-jobs "$JOBS" --methods LR,LiNGAM,CASSPAR-naive,CASSPAR
     "$PY" -c "
 from aggregate import load_results
-d = load_results('results/v1_3_check')
+d = load_results('results/v1_4_check')
 print(d.groupby('W_type')[['A_relerr_CASSPAR', 'beta_MAE_CASSPAR', 'beta_MAE_LR', 'elapsed_s']].median().round(3))
-assert len(d) == 20, 'some runs failed: see results/v1_3_check/results.jsonl'
+assert len(d) == 20, 'some runs failed: see results/v1_4_check/results.jsonl'
 print('OK')"
     exit 0
 fi
 
-echo "== 1/4 revision grid"
-run monte_carlo.py revision --methods CASSPAR --n-seeds "$SEEDS" --n-jobs "$JOBS"
-echo "== 2/4 T = 6000"
-run monte_carlo.py large_t --methods CASSPAR --n-seeds "$SEEDS" --n-jobs "$JOBS"
-echo "== 3/4 small samples (P = 49, K = 4, N = 280)"
-run small_sample.py --n-seeds "$SEEDS" --n-jobs "$JOBS"
-echo "== 4/4 tables and figures"
-"$PY" finalize.py revision large_t
-run make_paper.py
-ZIP="$PWD/../casspar_v1.3_results.zip"
+if [ "$MODE" != grid ]; then
+    echo "== small samples (P = 49, K = 4)"
+    run small_sample.py --n-seeds "$SEEDS" --n-jobs "$JOBS"
+fi
+if [ "$MODE" != small ]; then
+    echo "== revision grid"
+    run monte_carlo.py revision --methods CASSPAR --n-seeds "$SEEDS" --n-jobs "$JOBS"
+    echo "== T = 6000"
+    run monte_carlo.py large_t --methods CASSPAR --n-seeds "$SEEDS" --n-jobs "$JOBS"
+    echo "== tables and figures"
+    "$PY" finalize.py revision large_t
+    run make_paper.py
+fi
+ZIP="$PWD/../casspar_v1.4_results.zip"
 rm -f "$ZIP"
 "$PY" - "$ZIP" <<'PY'
 import sys, zipfile
 from pathlib import Path
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
-    for d in ("results/v1_3_revision", "results/v1_3_large_t", "data_v1_3", "paper_v1_3"):
+    for d in ("results/v1_4_small_sample", "results/v1_4_revision", "results/v1_4_large_t", "data_v1_4", "paper_v1_4"):
         for p in sorted(Path(d).rglob("*")):
             if p.is_file():
                 z.write(p)
 PY
-echo "== finished: casspar_v1.3_results.zip"
+echo "== finished: casspar_v1.4_results.zip"

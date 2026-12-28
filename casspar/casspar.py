@@ -1,4 +1,4 @@
-"""CASSPAR: Causal Structure Search for the Spatial Autoregressive Model (version 1.3).
+"""CASSPAR: Causal Structure Search for the Spatial Autoregressive Model (version 1.4).
 
 Model, for every sample n:
 
@@ -13,9 +13,11 @@ Estimation (see :class:`CASSPAR`):
 1. Spatial structure. The disturbances e = (I - A) y - [x_i' b_i]_i are fitted by
    quasi-maximum likelihood jointly in A, the coefficients b_i of the covariates
    and the scales sigma_i, with A restricted to a candidate support.
-   The candidate supports are the pairs of locations within a distance d, for a few
-   values of d, and the subsets of them chosen by BIC; the support is selected by
-   blocked cross-validation of the held-out quasi-likelihood. The same score decides
+   The candidate supports are (i) the pairs of locations within a distance d, for a few
+   values of d, and (ii) supports without a
+   distance limit from the adaptive Lasso, alone and joined with the nearest neighbors.
+   The support is selected by blocked cross-validation of the held-out quasi-likelihood,
+   and the selected one is fitted without a penalty. The same score decides
    whether the b_i are common to all locations (more accurate if the covariates have
    the same effect everywhere) or free (A does not depend on that assumption).
 2. Coefficients. beta and alpha are estimated by least squares of (I - A) y
@@ -31,8 +33,8 @@ import numpy as np
 from scipy.optimize import minimize
 from sklearn.utils import check_array
 
-__all__ = ["CASSPAR", "neighbor_mask", "candidate_radii", "quasi_ml", "prune_bic", "is_sub_gaussian",
-           "select_support"]
+__all__ = ["CASSPAR", "neighbor_mask", "candidate_radii", "quasi_ml", "is_sub_gaussian",
+           "lasso_supports", "select_support"]
 
 
 class CASSPAR:
@@ -41,9 +43,8 @@ class CASSPAR:
     Parameters
     ----------
     coords : array-like, shape (n_locations, n_dims), optional
-        Coordinates of the locations. If given, the candidate supports are the
-        pairs within a distance d (locality constraint) with d chosen by
-        cross-validation; otherwise, all pairs are candidates.
+        Coordinates of the locations, used for the candidate supports that consist of
+        the pairs within a distance d. Without them, these are replaced by all pairs.
     cv_folds : int, optional (default=3)
         Number of contiguous blocks of samples in the cross-validation.
     samples_per_candidate : float, optional (default=12)
@@ -61,6 +62,9 @@ class CASSPAR:
         or free at each location (``"local"``, version 1.1). ``"auto"`` fits both and keeps
         the one with the smaller cross-validation score. ``"common"`` is sensitive to small
         differences among the locations when the covariates explain most of the variance.
+    long_range : bool, optional (default=True)
+        Also try the supports of :func:`lasso_supports`, which have no distance limit. With
+        ``False``, only pairs within a distance d are possible (as in version 1.3).
 
     Attributes
     ----------
@@ -69,10 +73,13 @@ class CASSPAR:
         an average over the locations.
     effects_scores_ : dict
         Cross-validation score of each choice.
+    rho_ : float
+        Largest absolute row sum of A. A value of 1 or more (reported by a warning) contradicts
+        the assumptions, e.g. because the disturbances of different locations are correlated.
     """
 
     def __init__(self, coords=None, cv_folds=3, samples_per_candidate=12.0, max_radii=5, disturbances="auto",
-                 covariate_effects="auto"):
+                 covariate_effects="auto", long_range=True):
         if covariate_effects not in ("auto", "common", "local"):
             raise ValueError('covariate_effects must be "auto", "common" or "local".')
         if disturbances not in ("auto", "sub", "super"):
@@ -83,6 +90,7 @@ class CASSPAR:
         self._max_radii = int(max_radii)
         self._disturbances = disturbances
         self._covariate_effects = covariate_effects
+        self._long_range = bool(long_range)
         self._A = None
         self._coef = None
         self._intercept = None
@@ -112,13 +120,16 @@ class CASSPAR:
         fits = {c: select_support(Yc, Xc, self._coords, cv_folds=self._cv_folds,
                                   samples_per_candidate=self._samples_per_candidate, max_radii=self._max_radii,
                                   sub_gaussian=None if self._disturbances == "auto" else self._disturbances == "sub",
-                                  common=c == "common") for c in effects}
+                                  common=c == "common", long_range=self._long_range) for c in effects}
         self.effects_scores_ = {c: min(f["scores"].values(), default=np.inf) for c, f in fits.items()}
         self.covariate_effects_ = min(self.effects_scores_, key=self.effects_scores_.get)
         sel = fits[self.covariate_effects_]
         A = sel["adjacency"]
         coef, intercept = _coefficients(Y, X, A)
         self._A, self._coef, self._intercept, self._selection = A, coef, intercept, sel
+        if self.rho_ >= 1:
+            warnings.warn(f"The largest absolute row sum of A is {self.rho_:.2f} >= 1: the assumptions may not hold "
+                          "(e.g. spatially correlated disturbances), so A should be interpreted with care.")
         return self
 
     def predict(self, X):
@@ -161,12 +172,13 @@ class CASSPAR:
 
     @property
     def locality_radius_(self):
-        """Selected distance d (None without coordinates, or if no distance was feasible)."""
+        """Selected distance d (None if a Lasso support was selected, or without coordinates)."""
         return None if self._selection is None else self._selection["radius"]
 
     @property
     def support_type_(self):
-        """``"all"`` if all candidate pairs within d were kept, ``"bic"`` if the BIC subset was selected."""
+        """Selected type of support: ``"all"`` pairs within d, ``"lasso"`` or ``"lasso+near"``
+        (joined with the nearest neighbors)."""
         return None if self._selection is None else self._selection["support"]
 
     @property
@@ -443,57 +455,78 @@ def is_sub_gaussian(Y, X, support, common=True):
     return bool(np.mean((E / E.std(0)) ** 4) - 3 < 0)
 
 
-def prune_bic(A0, Y, X, sub_gaussian=False, n_thresholds=15, n_refine=12, common=True):
-    """Subset of the support of A0 chosen by BIC along a threshold path.
+def _candidates(Y, X, masks, near, multipliers, sub_gaussian, common=True, only=None):
+    """Quasi-ML fits (started from A = 0) on all candidate supports, or on the candidate ``only``.
 
-    For thresholds at quantiles of |a_ij| (and refined around the best one),
-    the elements above the threshold are refitted by :func:`quasi_ml` and the
-    support minimizing 2 N nll + k log N (k: number of elements) is returned
-    together with its fit.
+    Keys: ``(d, "all")`` for the pairs within d; ``(c, "lasso")`` and ``(c, "lasso+near")`` for the Lasso support with multiplier c, alone
+    and joined with the nearest neighbors ``near``.
     """
-    N, P = Y.shape
-    S0 = (A0 != 0) & ~np.eye(P, dtype=bool)
-    vals = np.abs(A0[S0])
-    if len(vals) == 0:
-        return A0
-    fits = {}
-
-    def evaluate(t, A_prev):
-        S = S0 & (np.abs(A0) > t)
-        A, _, _, nll = quasi_ml(Y, X, S, np.where(A_prev != 0, A_prev, A0) * S, sub_gaussian, maxiter=500, common=common)
-        ok = np.abs(A).max() < 1 - 1e-6 if S.any() else True
-        fits[t] = (2 * N * nll + S.sum() * np.log(N) if ok else np.inf, A)
-        return A
-
-    coarse = np.unique(np.r_[0.0, np.quantile(vals, np.linspace(0, 1, n_thresholds + 1)[1:-1])])[::-1]
-    A_prev = np.zeros_like(A0)
-    for t in coarse:
-        A_prev = evaluate(t, A_prev)
-    j = int(np.argmin([fits[t][0] for t in coarse]))
-    hi = coarse[j - 1] if j > 0 else vals.max()
-    lo = coarse[j + 1] if j + 1 < len(coarse) else 0.0
-    between = np.sort(vals[(vals < hi) & (vals > lo)])[::-1]
-    if len(between) > 0:
-        A_prev = fits[coarse[j - 1]][1] if j > 0 else np.zeros_like(A0)
-        for t in between[np.unique(np.linspace(0, len(between) - 1, min(n_refine, len(between))).astype(int))]:
-            t = np.nextafter(t, -np.inf)  # keeps the picked value
-            if t not in fits:
-                A_prev = evaluate(t, A_prev)
-    return min(fits.values(), key=lambda v: v[0])[1]
-
-
-def _candidates(Y, X, masks, sub_gaussian, common=True):
-    """Quasi-ML fit on each mask (started from A = 0) and its BIC subset."""
-    P = Y.shape[1]
     out = {}
     for d, M in masks.items():
-        A = quasi_ml(Y, X, M, None, sub_gaussian, common=common)[0]
-        if np.abs(A).max() >= 1 - 1e-6:  # the box is reached: Assumption 3 cannot be met with these data
+        if only is None or only == (d, "all"):
+            out[(d, "all")] = quasi_ml(Y, X, M, None, sub_gaussian, common=common)[0]
+    if multipliers and (only is None or "lasso" in only[1]):
+        for c, S in lasso_supports(Y, X, multipliers, sub_gaussian, common).items():
+            for key, T in (((c, "lasso"), S), ((c, "lasso+near"), None if near is None else S | near)):
+                if T is not None and (only is None or only == key):
+                    out[key] = quasi_ml(Y, X, T, None, sub_gaussian, common=common)[0]
+    return out
+
+
+def lasso_supports(Y, X, multipliers=(4.0, 2.0, 1.0, 0.5), sub_gaussian=False, common=True, maxiter=500):
+    """Supports over all pairs of locations from the adaptive Lasso (proposed by R. Tanaka for version 1.2).
+
+    For each lambda = multiplier * sqrt(log(P) / N), the negative quasi-log-likelihood plus
+    lambda * sum |a_ij| is minimized; the nonzero elements are then fitted again with the
+    weights (log(N P^2) / N) / |a_ij|, where P^2 accounts for the number of pairs. The coefficients of the covariates are eliminated by least
+    squares. The result is only used as a set of candidates, so no single lambda has to be chosen.
+    Y and X must be centered at every location. Returns a dict multiplier -> boolean (P, P) array.
+    """
+    N, P, K = X.shape
+    if common:
+        Q = np.linalg.qr(X.reshape(-1, K))[0]
+        residual = lambda E: E - (Q @ (Q.T @ E.ravel())).reshape(E.shape)  # noqa: E731
+    else:
+        Q = np.linalg.qr(X.transpose(1, 0, 2))[0]  # (P, N, K)
+        residual = lambda E: E - np.einsum("pnk,pk->np", Q, np.einsum("pnk,np->pk", Q, E))  # noqa: E731
+
+    def fit(A0, s0, weights):
+        idx = np.where(np.isfinite(weights))
+        m, w = len(idx[0]), weights[idx]
+
+        def f(z):  # A = U - V with U, V >= 0
             A = np.zeros((P, P))
-            out[(d, "all")], out[(d, "bic")] = A, A
-            continue
-        out[(d, "all")] = A
-        out[(d, "bic")] = prune_bic(A, Y, X, sub_gaussian, common=common) if np.any(A) else A
+            A[idx] = z[:m] - z[m:2 * m]
+            B = np.eye(P) - A
+            with np.errstate(all="ignore"):
+                sign, logdet = np.linalg.slogdet(B)
+                sig = np.exp(z[2 * m:])
+                R = residual(Y @ B.T) / sig
+                G, dG = _G(R, sub_gaussian)
+                val = -logdet + z[2 * m:].sum() + G.mean(0).sum() + w @ (z[:m] + z[m:2 * m])
+                if sign <= 0 or not np.isfinite(val):
+                    return _REJECTED, np.zeros_like(z)
+                g = (np.linalg.inv(B).T - residual(dG / sig).T @ Y / N)[idx]
+            return val, np.concatenate([g + w, w - g, 1.0 - (dG * R).mean(0)])
+
+        a = A0[idx]
+        res = _minimize(f, np.concatenate([np.maximum(a, 0), np.maximum(-a, 0), s0]),
+                        bounds=[(0.0, 1.0)] * (2 * m) + [(None, None)] * P,
+                        options=dict(maxiter=maxiter, maxcor=20, ftol=1e-10))
+        A = np.zeros((P, P))
+        A[idx] = res.x[:m] - res.x[m:2 * m]
+        return np.where(np.abs(A) > 1e-6, A, 0.0), res.x[2 * m:]
+
+    off = np.where(np.eye(P, dtype=bool), np.inf, 1.0)
+    A, s = np.zeros((P, P)), np.log(residual(Y).std(0) + 1e-12)
+    out = {}
+    for c in sorted(multipliers, reverse=True):  # each fit starts from the previous one
+        A, s = fit(A, s, off * c * np.sqrt(np.log(P) / N))
+        S = A != 0
+        if S.any():
+            with np.errstate(divide="ignore"):
+                S = fit(A, s, np.where(S, np.log(N * P ** 2) / N / np.abs(A), np.inf))[0] != 0
+        out[c] = S
     return out
 
 
@@ -509,38 +542,40 @@ def _heldout_nll(train, valid, A, sub_gaussian, common=True):
 
 
 def select_support(Y, X, coords=None, cv_folds=3, samples_per_candidate=12.0, max_radii=5, sub_gaussian=None,
-                   common=True):
+                   common=True, long_range=True):
     """Estimate A from the centered Y and X, choosing the support by blocked cross-validation.
 
     Candidate supports: for each distance d of :func:`candidate_radii` (all pairs
-    if ``coords`` is None), all pairs within d and the subset of them chosen by
-    :func:`prune_bic`. Each candidate is fitted to all blocks but one and scored by
-    the quasi-negative-log-likelihood of the held-out block. If ``sub_gaussian`` is
-    None, the function G is chosen once by :func:`is_sub_gaussian` with the smallest d.
+    if ``coords`` is None), all pairs within d; with ``long_range``, also those of :func:`lasso_supports`, alone and
+    joined with the nearest neighbors. Each candidate is fitted to all blocks but one and
+    scored by the quasi-negative-log-likelihood of the held-out block. If ``sub_gaussian`` is
+    None, the function G is chosen once by :func:`is_sub_gaussian` with the nearest neighbors.
     The best candidate is refitted to all samples. Returns a dict with ``adjacency``,
     ``radius``, ``support``, ``scores`` and ``sub_gaussian``.
     """
     N, P = Y.shape
     if coords is None:
-        masks = {None: ~np.eye(P, dtype=bool)}
+        near, masks = None, {None: ~np.eye(P, dtype=bool)}
     else:
-        radii = candidate_radii(coords, N, samples_per_candidate, max_radii)
-        if len(radii) == 0:
-            warnings.warn("Too few samples for the smallest distance: A is set to zero.")
-            return {"adjacency": np.zeros((P, P)), "radius": None, "support": None, "scores": {},
-                    "sub_gaussian": bool(sub_gaussian)}
-        masks = {float(d): neighbor_mask(coords, d) for d in radii}
-    sub = is_sub_gaussian(Y, X, next(iter(masks.values())), common) if sub_gaussian is None else bool(sub_gaussian)
+        near = neighbor_mask(coords, candidate_radii(coords, np.inf, samples_per_candidate)[0])
+        masks = {float(d): neighbor_mask(coords, d)
+                 for d in candidate_radii(coords, N, samples_per_candidate, max_radii)}
+    multipliers = (4.0, 2.0, 1.0, 0.5) if long_range else ()
+    if not masks and not multipliers:
+        warnings.warn("Too few samples for the smallest distance: A is set to zero.")
+        return {"adjacency": np.zeros((P, P)), "radius": None, "support": None, "scores": {},
+                "sub_gaussian": bool(sub_gaussian)}
+    sub = (is_sub_gaussian(Y, X, near if near is not None else masks[None], common) if sub_gaussian is None
+           else bool(sub_gaussian))
     blocks = np.array_split(np.arange(N), cv_folds)
     scores = {}
     for k in range(cv_folds):
         tr = np.concatenate([b for j, b in enumerate(blocks) if j != k])
         train, valid = (Y[tr], X[tr]), (Y[blocks[k]], X[blocks[k]])
-        for c, A in _candidates(*train, masks, sub, common).items():
+        for c, A in _candidates(*train, masks, near, multipliers, sub, common).items():
             scores.setdefault(c, []).append(_heldout_nll(train, valid, A, sub, common))
     scores = {c: float(np.mean(v)) for c, v in scores.items()}
     best = min(scores, key=scores.get)
-    A = _candidates(Y, X, {best[0]: masks[best[0]]}, sub, common)[best]
-    if not np.any(A):
-        warnings.warn("The estimate of A is zero (the fit reached |a_ij| = 1 or no pair was selected).")
-    return {"adjacency": A, "radius": best[0], "support": best[1], "scores": scores, "sub_gaussian": sub}
+    A = _candidates(Y, X, masks, near, multipliers, sub, common, only=best)[best]
+    return {"adjacency": A, "radius": None if "lasso" in best[1] else best[0], "support": best[1],
+            "scores": scores, "sub_gaussian": sub}
