@@ -11,7 +11,7 @@ Spatially smooth covariates, uniform disturbances, sd(X beta) / sd(e) given by `
 Every run fits CASSPAR with common and with location-specific coefficients (``auto`` is the one with the
 smaller cross-validation score) and, for the first three groups, also without the Lasso supports
 (``near``, pairs within a distance d only). One JSON line per run is appended to
-``results/v1_4_small_sample/results.jsonl``; an interrupted run resumes. Medians: ``data_v1_4/small_sample.csv``.
+``results/v1_4_1_small_sample/results.jsonl``; an interrupted run resumes. Medians: ``data_v1_4_1/small_sample.csv``.
 
 Usage::  python small_sample.py [--n-seeds 200] [--n-jobs 2]
 """
@@ -115,12 +115,12 @@ if __name__ == "__main__":
     ap.add_argument("--n-seeds", type=int, default=200)
     ap.add_argument("--n-jobs", type=int, default=2)
     a = ap.parse_args()
-    path = HERE / "results" / "v1_4_small_sample" / "results.jsonl"
+    path = HERE / "results" / "v1_4_1_small_sample" / "results.jsonl"
     jobs = [("_".join(map(str, c)) + f"_seed{s}", dict(zip(("scenario", "ratio", "N", "h", "seed"), (*c, s))))
             for s in range(a.n_seeds) for c in CONDITIONS]
     run_jobs("small_sample", run, jobs, path, a.n_jobs)
     out = summarize(path)
-    csv = HERE / "data_v1_4" / "small_sample.csv"
+    csv = HERE / "data_v1_4_1" / "small_sample.csv"
     csv.parent.mkdir(exist_ok=True)
     out.round(4).to_csv(csv)
     cols = ["RE_auto", "RE_near", "RE_common", "RE_local", "source_share_true", "source_share_auto", "common_chosen_auto", "n_seed"]

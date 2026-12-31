@@ -1,12 +1,22 @@
 # Changelog
 
+## 1.4.1 (unreleased)
+
+- For every candidate distance d, the second stage of the adaptive Lasso is also applied to the fit on M_d; the pairs it keeps are a further candidate (`support_type_` "sparse", new function `adaptive_support`). It replaces the BIC subsets, which 1.4.0 had removed.
+- The floating-point warnings that numpy with Accelerate (macOS) raises in `slogdet` for regular matrices are suppressed.
+- README: consistency requires lambda -> 0 (it was stated that it does not depend on lambda).
+
+Why: without the BIC subsets, the error of Type 4 with weak covariate effects increased (P = 49, N = 280, sd(X beta) / sd(e) = 0.5: median RE of A over 10 seeds 0.19 in 1.3, 0.29 in 1.4.0, 0.19 in 1.4.1). This condition had not been checked for 1.4.0.
+
+Check against 1.4.0: seed 0 of the 36 conditions of the revision grid with spatially dependent covariates gives the same A (common coefficients); of the 24 small-sample conditions (5 seeds) only Type 4 with N = 280 changes by more than 0.01. There the median RE falls for sd ratio 0.5 (0.28 to 0.19) and h = 0.4 (0.29 to 0.19), but rises for ratio 1, h = 0 (0.15 to 0.19) and h = 0.1 (0.19 to 0.21; the mean falls from 0.22 to 0.21).
+
 ## 1.4.0 (unreleased; based on 1.3.0)
 
 Combines the distance-limited candidates of 1.3 with the adaptive Lasso without a distance limit, which R. Tanaka proposed for 1.2.0.
 
 - New candidate supports: `lasso_supports` (adaptive Lasso over all pairs, four values of lambda proportional to sqrt(log P / N)), alone and joined with the nearest neighbors. All candidates are fitted without a penalty and compared by the held-out quasi-likelihood. `long_range=False` leaves them out.
 - The second Lasso stage uses log(N P^2) / N instead of log(N) / N, because P (P - 1) pairs are searched. With log(N) / N, one to five false edges remained for T = 2,000 and doubled or tripled the error of Types 1 and 2.
-- The BIC subsets (`prune_bic`) are removed. In 13 small-sample conditions the estimates with and without them were almost always identical, and they took about two thirds of the time.
+- The BIC subsets (`prune_bic`) are removed. In 13 small-sample conditions the estimates with and without them were almost always identical, and they took about two thirds of the time. (Corrected in 1.4.1: Type 4 with sd(X beta) / sd(e) = 0.5 was not among these conditions and became worse.)
 - The estimate is no longer replaced by zero if |a_ij| = 1 is reached; `rho_` >= 1 gives a warning instead (requested by R. Tanaka).
 - `small_sample.py` has new scenarios (a source that affects all locations, common factor, varying coefficients), replaces `covariate_effects.py`, and resumes after an interruption.
 

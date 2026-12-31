@@ -1,4 +1,4 @@
-"""CASSPAR: Causal Structure Search for the Spatial Autoregressive Model (version 1.4).
+"""CASSPAR: Causal Structure Search for the Spatial Autoregressive Model (version 1.4.1).
 
 Model, for every sample n:
 
@@ -14,7 +14,7 @@ Estimation (see :class:`CASSPAR`):
    quasi-maximum likelihood jointly in A, the coefficients b_i of the covariates
    and the scales sigma_i, with A restricted to a candidate support.
    The candidate supports are (i) the pairs of locations within a distance d, for a few
-   values of d, and (ii) supports without a
+   values of d, and sparse subsets of them, and (ii) supports without a
    distance limit from the adaptive Lasso, alone and joined with the nearest neighbors.
    The support is selected by blocked cross-validation of the held-out quasi-likelihood,
    and the selected one is fitted without a penalty. The same score decides
@@ -33,7 +33,7 @@ import numpy as np
 from scipy.optimize import minimize
 from sklearn.utils import check_array
 
-__all__ = ["CASSPAR", "neighbor_mask", "candidate_radii", "quasi_ml", "is_sub_gaussian",
+__all__ = ["CASSPAR", "neighbor_mask", "candidate_radii", "quasi_ml", "is_sub_gaussian", "adaptive_support",
            "lasso_supports", "select_support"]
 
 
@@ -177,8 +177,8 @@ class CASSPAR:
 
     @property
     def support_type_(self):
-        """Selected type of support: ``"all"`` pairs within d, ``"lasso"`` or ``"lasso+near"``
-        (joined with the nearest neighbors)."""
+        """Selected type of support: ``"all"`` pairs within d, their ``"sparse"`` subset, ``"lasso"`` or
+        ``"lasso+near"`` (joined with the nearest neighbors)."""
         return None if self._selection is None else self._selection["support"]
 
     @property
@@ -458,82 +458,113 @@ def is_sub_gaussian(Y, X, support, common=True):
 def _candidates(Y, X, masks, near, multipliers, sub_gaussian, common=True, only=None):
     """Quasi-ML fits (started from A = 0) on all candidate supports, or on the candidate ``only``.
 
-    Keys: ``(d, "all")`` for the pairs within d; ``(c, "lasso")`` and ``(c, "lasso+near")`` for the Lasso support with multiplier c, alone
-    and joined with the nearest neighbors ``near``.
+    Keys: ``(d, "all")`` for the pairs within d and ``(d, "sparse")`` for the subset that
+    :func:`adaptive_support` keeps of them; ``(c, "lasso")`` and ``(c, "lasso+near")`` for the
+    Lasso support with multiplier c, alone and joined with the nearest neighbors ``near``.
     """
+    def fit(S):
+        return quasi_ml(Y, X, S, None, sub_gaussian, common=common)[0]
+
     out = {}
     for d, M in masks.items():
-        if only is None or only == (d, "all"):
-            out[(d, "all")] = quasi_ml(Y, X, M, None, sub_gaussian, common=common)[0]
+        if only is None or only in ((d, "all"), (d, "sparse")):
+            A = fit(M)
+            if only != (d, "sparse"):
+                out[(d, "all")] = A
+            if only != (d, "all"):
+                out[(d, "sparse")] = fit(adaptive_support(Y, X, A, sub_gaussian, common))
     if multipliers and (only is None or "lasso" in only[1]):
         for c, S in lasso_supports(Y, X, multipliers, sub_gaussian, common).items():
             for key, T in (((c, "lasso"), S), ((c, "lasso+near"), None if near is None else S | near)):
                 if T is not None and (only is None or only == key):
-                    out[key] = quasi_ml(Y, X, T, None, sub_gaussian, common=common)[0]
+                    out[key] = fit(T)
     return out
 
 
-def lasso_supports(Y, X, multipliers=(4.0, 2.0, 1.0, 0.5), sub_gaussian=False, common=True, maxiter=500):
+def _residual_maker(X, common):
+    """Function that removes the least-squares fit on the covariates from an (N, P) array."""
+    if common:
+        Q = np.linalg.qr(X.reshape(-1, X.shape[2]))[0]
+        return lambda E: E - (Q @ (Q.T @ E.ravel())).reshape(E.shape)
+    Q = np.linalg.qr(X.transpose(1, 0, 2))[0]  # (P, N, K)
+    return lambda E: E - np.einsum("pnk,pk->np", Q, np.einsum("pnk,np->pk", Q, E))
+
+
+def _penalized_ml(Y, residual, A0, s0, weights, sub_gaussian, maxiter=500):
+    """Minimize the negative quasi-log-likelihood plus sum w_ij |a_ij| over the pairs with a finite weight.
+
+    The coefficients of the covariates are eliminated by least squares. Starts from A0 and the
+    logarithms s0 of the scales, and returns both estimates.
+    """
+    N, P = Y.shape
+    idx = np.where(np.isfinite(weights))
+    m, w = len(idx[0]), weights[idx]
+
+    def f(z):  # A = U - V with U, V >= 0
+        A = np.zeros((P, P))
+        A[idx] = z[:m] - z[m:2 * m]
+        B = np.eye(P) - A
+        with np.errstate(all="ignore"):
+            sign, logdet = np.linalg.slogdet(B)
+            sig = np.exp(z[2 * m:])
+            R = residual(Y @ B.T) / sig
+            G, dG = _G(R, sub_gaussian)
+            val = -logdet + z[2 * m:].sum() + G.mean(0).sum() + w @ (z[:m] + z[m:2 * m])
+            if sign <= 0 or not np.isfinite(val):
+                return _REJECTED, np.zeros_like(z)
+            g = (np.linalg.inv(B).T - residual(dG / sig).T @ Y / N)[idx]
+        return val, np.concatenate([g + w, w - g, 1.0 - (dG * R).mean(0)])
+
+    a = A0[idx]
+    res = _minimize(f, np.concatenate([np.maximum(a, 0), np.maximum(-a, 0), s0]),
+                    bounds=[(0.0, 1.0)] * (2 * m) + [(None, None)] * P,
+                    options=dict(maxiter=maxiter, maxcor=20, ftol=1e-10))
+    A = np.zeros((P, P))
+    A[idx] = res.x[:m] - res.x[m:2 * m]
+    return np.where(np.abs(A) > 1e-6, A, 0.0), res.x[2 * m:]
+
+
+def adaptive_support(Y, X, A, sub_gaussian=False, common=True, log_scales=None):
+    """Support left by the second stage of the adaptive Lasso, started from the estimate A.
+
+    The nonzero elements of A are fitted again with the penalty weights
+    (log(N P^2) / N) / |a_ij|, where P^2 accounts for the number of pairs.
+    """
+    N, P = Y.shape
+    S = np.abs(A) > 0
+    if not S.any():
+        return S
+    residual = _residual_maker(X, common)
+    s0 = np.log(residual(Y).std(0) + 1e-12) if log_scales is None else log_scales
+    weights = np.full((P, P), np.inf)
+    weights[S] = np.log(N * P ** 2) / N / np.abs(A[S])
+    return _penalized_ml(Y, residual, A, s0, weights, sub_gaussian)[0] != 0
+
+
+def lasso_supports(Y, X, multipliers=(4.0, 2.0, 1.0, 0.5), sub_gaussian=False, common=True):
     """Supports over all pairs of locations from the adaptive Lasso (proposed by R. Tanaka for version 1.2).
 
     For each lambda = multiplier * sqrt(log(P) / N), the negative quasi-log-likelihood plus
-    lambda * sum |a_ij| is minimized; the nonzero elements are then fitted again with the
-    weights (log(N P^2) / N) / |a_ij|, where P^2 accounts for the number of pairs. The coefficients of the covariates are eliminated by least
-    squares. The result is only used as a set of candidates, so no single lambda has to be chosen.
-    Y and X must be centered at every location. Returns a dict multiplier -> boolean (P, P) array.
+    lambda * sum |a_ij| is minimized, followed by :func:`adaptive_support`. The supports are only
+    candidates; the multiplier is selected by cross-validation. Y and X must be centered at every
+    location. Returns a dict multiplier -> boolean (P, P) array.
     """
-    N, P, K = X.shape
-    if common:
-        Q = np.linalg.qr(X.reshape(-1, K))[0]
-        residual = lambda E: E - (Q @ (Q.T @ E.ravel())).reshape(E.shape)  # noqa: E731
-    else:
-        Q = np.linalg.qr(X.transpose(1, 0, 2))[0]  # (P, N, K)
-        residual = lambda E: E - np.einsum("pnk,pk->np", Q, np.einsum("pnk,np->pk", Q, E))  # noqa: E731
-
-    def fit(A0, s0, weights):
-        idx = np.where(np.isfinite(weights))
-        m, w = len(idx[0]), weights[idx]
-
-        def f(z):  # A = U - V with U, V >= 0
-            A = np.zeros((P, P))
-            A[idx] = z[:m] - z[m:2 * m]
-            B = np.eye(P) - A
-            with np.errstate(all="ignore"):
-                sign, logdet = np.linalg.slogdet(B)
-                sig = np.exp(z[2 * m:])
-                R = residual(Y @ B.T) / sig
-                G, dG = _G(R, sub_gaussian)
-                val = -logdet + z[2 * m:].sum() + G.mean(0).sum() + w @ (z[:m] + z[m:2 * m])
-                if sign <= 0 or not np.isfinite(val):
-                    return _REJECTED, np.zeros_like(z)
-                g = (np.linalg.inv(B).T - residual(dG / sig).T @ Y / N)[idx]
-            return val, np.concatenate([g + w, w - g, 1.0 - (dG * R).mean(0)])
-
-        a = A0[idx]
-        res = _minimize(f, np.concatenate([np.maximum(a, 0), np.maximum(-a, 0), s0]),
-                        bounds=[(0.0, 1.0)] * (2 * m) + [(None, None)] * P,
-                        options=dict(maxiter=maxiter, maxcor=20, ftol=1e-10))
-        A = np.zeros((P, P))
-        A[idx] = res.x[:m] - res.x[m:2 * m]
-        return np.where(np.abs(A) > 1e-6, A, 0.0), res.x[2 * m:]
-
+    N, P = Y.shape
+    residual = _residual_maker(X, common)
     off = np.where(np.eye(P, dtype=bool), np.inf, 1.0)
     A, s = np.zeros((P, P)), np.log(residual(Y).std(0) + 1e-12)
     out = {}
     for c in sorted(multipliers, reverse=True):  # each fit starts from the previous one
-        A, s = fit(A, s, off * c * np.sqrt(np.log(P) / N))
-        S = A != 0
-        if S.any():
-            with np.errstate(divide="ignore"):
-                S = fit(A, s, np.where(S, np.log(N * P ** 2) / N / np.abs(A), np.inf))[0] != 0
-        out[c] = S
+        A, s = _penalized_ml(Y, residual, A, s, off * c * np.sqrt(np.log(P) / N), sub_gaussian)
+        out[c] = adaptive_support(Y, X, A, sub_gaussian, common, s)
     return out
 
 
 def _heldout_nll(train, valid, A, sub_gaussian, common=True):
     """Held-out quasi-negative-log-likelihood of the support of A, with A, b and sigma fitted on ``train``."""
     A, b, sig, _ = quasi_ml(*train, A != 0, A, sub_gaussian, common=common)
-    sign, logdet = np.linalg.slogdet(np.eye(len(A)) - A)
+    with np.errstate(all="ignore"):  # Accelerate (macOS) sets floating-point flags even for regular matrices
+        sign, logdet = np.linalg.slogdet(np.eye(len(A)) - A)
     if sign <= 0:
         return np.inf
     Y, X = valid
@@ -546,7 +577,8 @@ def select_support(Y, X, coords=None, cv_folds=3, samples_per_candidate=12.0, ma
     """Estimate A from the centered Y and X, choosing the support by blocked cross-validation.
 
     Candidate supports: for each distance d of :func:`candidate_radii` (all pairs
-    if ``coords`` is None), all pairs within d; with ``long_range``, also those of :func:`lasso_supports`, alone and
+    if ``coords`` is None), all pairs within d and the subset of them kept by
+    :func:`adaptive_support`; with ``long_range``, also those of :func:`lasso_supports`, alone and
     joined with the nearest neighbors. Each candidate is fitted to all blocks but one and
     scored by the quasi-negative-log-likelihood of the held-out block. If ``sub_gaussian`` is
     None, the function G is chosen once by :func:`is_sub_gaussian` with the nearest neighbors.

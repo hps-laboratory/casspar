@@ -2,7 +2,7 @@
 
 Usage::
 
-    python aggregate.py results/v1_4_revision --out data_v1_4/revision
+    python aggregate.py results/v1_4_1_revision --out data_v1_4_1/revision
 
 Writes ``relerr_A.csv``, ``mae_beta.csv``, ``mae_y.csv``, ``rho_hat.csv``, ``nnz.csv`` and
 ``support.csv`` with the columns ``x_spatial, P, type, T, method, n_seed, mean, std, median, q25, q75``.

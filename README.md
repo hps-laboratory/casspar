@@ -12,7 +12,7 @@ $$
 
 $A$ (the spatial weight matrix scaled by $\rho$) is regarded as the weighted adjacency matrix of a causal graph, which may be cyclic, and it is estimated from data together with $\beta$.
 
-## Method (version 1.4)
+## Method (version 1.4.1)
 
 **Step 1: spatial structure.** The disturbances $e_i = y_i - \sum_j a_{ij} y_j - \gamma_i^\top x_i$ (all variables centered at each location) are fitted by quasi-maximum likelihood **jointly** in $A$, the coefficients $\gamma_i$ of the covariates of each location, and the scales $\sigma_i$:
 
@@ -23,7 +23,7 @@ $$
 with $|a_{ij}| \le 1$ and $A$ restricted to a candidate support, started from $A = 0$ (L-BFGS-B). $\gamma_i$ are nuisance parameters (true value $\beta$).
 
 - $G(u) = u^4/4$ for sub-Gaussian disturbances (negative excess kurtosis) and $\log\cosh u$ for super-Gaussian ones. The theory takes the sign as known (`disturbances="sub"` or `"super"`); by default (`"auto"`) it is estimated from the disturbances of a first fit with $\log\cosh$ on the smallest candidate support.
-- The candidate supports are of two kinds. (i) The pairs within a distance $d$, for at most 5 distances whose mean number of candidates per location is at most $N/12$ (without `coords`: all pairs). (ii) Supports without a distance limit from the adaptive Lasso: for $\lambda = c\sqrt{\log P/N}$, $c \in \{4, 2, 1, 0.5\}$, the objective above plus $\lambda\sum|a_{ij}|$ is minimized over all pairs, followed by a second fit with the weights $\log(NP^2)/(N|\hat a_{ij}|)$; each support is tried alone and joined with the nearest neighbors. Every candidate is fitted without a penalty, and the support is selected by 3-fold blocked cross-validation of the held-out quasi-likelihood. The Lasso only proposes candidates, so consistency does not depend on $\lambda$. `long_range=False` leaves out (ii).
+- The candidate supports are of two kinds. (i) The pairs within a distance $d$, for at most 5 distances whose mean number of candidates per location is at most $N/12$ (without `coords`: all pairs), and, for each $d$, the subset of these pairs that remains after the second stage of the adaptive Lasso described next. (ii) Supports without a distance limit from the adaptive Lasso: for $\lambda = c\sqrt{\log P/N}$, $c \in \{4, 2, 1, 0.5\}$, the objective above plus $\lambda\sum|a_{ij}|$ is minimized over all pairs, followed by a second fit with the weights $\log(NP^2)/(N|\hat a_{ij}|)$; each support is tried alone and joined with the nearest neighbors. Every candidate is fitted without a penalty, and the support is selected by 3-fold blocked cross-validation of the held-out quasi-likelihood. The Lasso only proposes candidates; consistency requires that $\lambda \to 0$ as $N \to \infty$, which holds for this choice, while the multipliers $c$ are arbitrary. `long_range=False` leaves out (ii).
 - `covariate_effects` decides whether the $\gamma_i$ are common to all locations (`"common"`) or free (`"local"`). By default (`"auto"`), both are fitted and the one with the smaller cross-validation score is kept (`covariate_effects_`). Common coefficients are more accurate if the covariates have the same effect everywhere, but small differences among the locations are absorbed into $\hat A$.
 - A largest absolute row sum of 1 or more contradicts Assumption 3 below. The estimate is returned with a warning (up to version 1.3, $\hat A = 0$ was returned if $|a_{ij}| = 1$ was reached).
 
@@ -74,7 +74,7 @@ model.adjacency_matrix_       # estimated A = rho W
 model.coef_, model.intercept_ # estimated beta and alpha
 model.rho_                    # max_i sum_j |a_ij|
 model.spatial_weight_matrix_  # A / rho
-model.support_type_           # "all" (pairs within d), "lasso" or "lasso+near" (joined with the nearest neighbors)
+model.support_type_           # "all" (pairs within d), "sparse" (subset of them), "lasso" or "lasso+near" (joined with the nearest neighbors)
 model.locality_radius_        # selected distance d (None if a Lasso support was selected)
 model.covariate_effects_      # "common" or "local"
 model.disturbances_           # "sub" or "super" (sign of the kurtosis used for G)
@@ -92,22 +92,22 @@ bash run_mac.sh small     # only the small samples
 bash run_mac.sh grid      # only the examples of the paper
 ```
 
-`run_mac.sh` prepares the environment of `uv.lock` in `.venv`, runs the steps below in parallel, and packs the results into `casspar_v1.4_results.zip`. It can be interrupted; the same command resumes. The 200 seeds need about 170 core hours (small samples 75, the examples of the paper 95; estimated from one seed on Linux). The steps can also be run one by one:
+`run_mac.sh` prepares the environment of `uv.lock` in `.venv`, runs the steps below in parallel, and packs the results into `casspar_v1.4.1_results.zip`. It can be interrupted; the same command resumes. The 200 seeds need about 170 core hours (small samples 75, the examples of the paper 95; estimated from one seed on Linux). The steps can also be run one by one:
 
 ```bash
 cd experiments
 python monte_carlo.py revision --methods CASSPAR --n-jobs 8   # 4 types x P {9,25,49} x T {400,1000,2000} x X {indep, spatial}, 200 seeds
 python monte_carlo.py large_t --methods CASSPAR --n-jobs 8    # P = 25, T = 6000
 python small_sample.py --n-seeds 200 --n-jobs 8               # P = 49, K = 4, few samples
-python finalize.py revision large_t                           # aggregate, add the baselines of data_v1 -> data_v1_4/
-python make_paper.py                                          # figures and table of the paper -> paper_v1_4/
+python finalize.py revision large_t                           # aggregate, add the baselines of data_v1 -> data_v1_4_1/
+python make_paper.py                                          # figures and table of the paper -> paper_v1_4_1/
 ```
 
 The baselines do not depend on the version of CASSPAR; their aggregates over the same 200 data sets are taken from `data_v1/`. `monte_carlo.py` without `--methods` recomputes them.
 
 `run_one.py` runs one setting. The baselines are LR (least squares of $y$ on $X$, pooled over locations), LiNGAM (DirectLiNGAM applied to $[X, y]$, pooled over locations) and CASSPAR-naive (version 0.1 of the first submission: DirectLiNGAM applied to $y$, then 2SLS; reproduced by `experiments/legacy`).
 
-**The 200 repetitions have not been recomputed with version 1.4.** Results of version 1.1 (200 repetitions; medians; spatially dependent covariates; relative error of $\hat A$ and MAE of $\hat\beta$; all conditions in `experiments/data_v1_1/`, figures in `experiments/paper_v1_1/`):
+**The 200 repetitions have not been recomputed with version 1.4.1.** Results of version 1.1 (200 repetitions; medians; spatially dependent covariates; relative error of $\hat A$ and MAE of $\hat\beta$; all conditions in `experiments/data_v1_1/`, figures in `experiments/paper_v1_1/`):
 
 | Setting | RE, CASSPAR-naive | RE, CASSPAR | MAE, LR | MAE, CASSPAR-naive | MAE, CASSPAR |
 |---|---|---|---|---|---|
@@ -167,6 +167,16 @@ With equal effects ($h=0$), `"common"` had a smaller median error than version 1
 | 50:50 + common factor | 1 | 0.56 | 1.14 | 0.84 | 0.51 | 0.51 | 0.88 |
 | Type 3, coefficients vary (h = 0.4) | 1 | 0.32 | 0.32 | 0.79 | 0.02 | 0.02 | 0.02 |
 | Type 3, coefficients vary (h = 0.1) | 10 | 0.21 | 0.21 | 0.66 | 0.02 | 0.02 | 0.02 |
+
+The table was computed with version 1.4.0. Version 1.4.1 adds the sparse candidates within $d$. In the 24 conditions of `small_sample.py` (5 seeds, `experiments/data_v1_4_1/preliminary.csv`) the medians changed by more than 0.01 only for Type 4 with $N=280$: the largest errors disappear, but the error is larger for a ratio of 1 with equal coefficients.
+
+| Type 4, $N=280$: sd($X\beta$)/sd($e$) | $h$ | median RE, 1.4.0 | mean, 1.4.0 | median RE, 1.4.1 | mean, 1.4.1 |
+|---|---|---|---|---|---|
+| 0.5 | 0 | 0.28 | 0.29 | 0.19 | 0.19 |
+| 1 | 0 | 0.15 | 0.15 | 0.19 | 0.19 |
+| 1 | 0.1 | 0.19 | 0.22 | 0.21 | 0.21 |
+| 1 | 0.4 | 0.29 | 0.26 | 0.19 | 0.19 |
+
 The injection molding data of Section 4 of the paper are not included in this repository.
 
 ## Repository structure

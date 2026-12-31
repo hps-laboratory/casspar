@@ -1,0 +1,121 @@
+scenario,ratio,N,h,seed,RE_auto,source_share_auto,effects,support
+Type 1,0.5,280,0.0,0,0.0662,0.0199,common,sparse
+Type 1,0.5,280,0.0,1,0.0724,0.0195,common,sparse
+Type 1,0.5,280,0.0,2,0.0698,0.022,common,sparse
+Type 1,0.5,280,0.0,3,0.0702,0.0214,common,sparse
+Type 1,0.5,280,0.0,4,0.0828,0.0218,common,sparse
+Type 1,1.0,280,0.0,0,0.0569,0.0207,common,sparse
+Type 1,1.0,280,0.0,1,0.062,0.02,common,sparse
+Type 1,1.0,280,0.0,2,0.0562,0.0217,common,sparse
+Type 1,1.0,280,0.0,3,0.072,0.0213,common,sparse
+Type 1,1.0,280,0.0,4,0.0696,0.0213,common,sparse
+Type 2,0.5,280,0.0,0,0.0382,0.0233,common,sparse
+Type 2,0.5,280,0.0,1,0.0294,0.0248,common,sparse
+Type 2,0.5,280,0.0,2,0.0327,0.024,common,sparse
+Type 2,0.5,280,0.0,3,0.0366,0.0222,common,sparse
+Type 2,0.5,280,0.0,4,0.0349,0.0241,common,sparse
+Type 2,1.0,280,0.0,0,0.0258,0.0235,common,sparse
+Type 2,1.0,280,0.0,1,0.0228,0.0244,common,sparse
+Type 2,1.0,280,0.0,2,0.0236,0.0241,common,sparse
+Type 2,1.0,280,0.0,3,0.0261,0.0228,common,sparse
+Type 2,1.0,280,0.0,4,0.0242,0.0244,common,sparse
+Type 3,0.5,280,0.0,0,0.3168,0.0204,common,all
+Type 3,0.5,280,0.0,1,0.3176,0.0251,common,all
+Type 3,0.5,280,0.0,2,0.3243,0.0171,common,all
+Type 3,0.5,280,0.0,3,0.3327,0.0182,common,all
+Type 3,0.5,280,0.0,4,0.3226,0.0197,common,all
+Type 3,1.0,280,0.0,0,0.3005,0.0206,common,all
+Type 3,1.0,280,0.0,1,0.3061,0.0254,common,all
+Type 3,1.0,280,0.0,2,0.2986,0.0175,common,all
+Type 3,1.0,280,0.0,3,0.3093,0.0182,common,all
+Type 3,1.0,280,0.0,4,0.3042,0.0192,common,all
+Type 3,1.0,280,0.1,0,0.3006,0.0207,common,all
+Type 3,1.0,280,0.1,1,0.3156,0.0248,common,all
+Type 3,1.0,280,0.1,2,0.3016,0.0162,common,all
+Type 3,1.0,280,0.1,3,0.3152,0.0189,common,all
+Type 3,1.0,280,0.1,4,0.3068,0.0195,common,all
+Type 3,1.0,280,0.4,0,0.3145,0.0198,local,all
+Type 3,1.0,280,0.4,1,0.3289,0.0248,local,all
+Type 3,1.0,280,0.4,2,0.3318,0.0173,local,all
+Type 3,1.0,280,0.4,3,0.3331,0.0192,local,all
+Type 3,1.0,280,0.4,4,0.3305,0.0199,local,all
+Type 3,10.0,800,0.0,0,0.086,0.0213,common,all
+Type 3,10.0,800,0.0,1,0.0935,0.0228,common,all
+Type 3,10.0,800,0.0,2,0.0887,0.0201,common,all
+Type 3,10.0,800,0.0,3,0.0835,0.0209,common,all
+Type 3,10.0,800,0.0,4,0.1073,0.019,common,all
+Type 3,10.0,800,0.05,0,0.1205,0.0213,local,all
+Type 3,10.0,800,0.05,1,0.1301,0.0233,local,all
+Type 3,10.0,800,0.05,2,0.1262,0.0208,local,all
+Type 3,10.0,800,0.05,3,0.1274,0.0205,local,all
+Type 3,10.0,800,0.05,4,0.1369,0.0184,local,all
+Type 3,10.0,800,0.2,0,0.1207,0.0215,local,all
+Type 3,10.0,800,0.2,1,0.1313,0.0234,local,all
+Type 3,10.0,800,0.2,2,0.1227,0.0206,local,all
+Type 3,10.0,800,0.2,3,0.1243,0.0208,local,all
+Type 3,10.0,800,0.2,4,0.1379,0.0184,local,all
+Type 3 + factor,1.0,280,0.0,0,0.6431,0.0533,common,all
+Type 3 + factor,1.0,280,0.0,1,0.6299,0.0512,common,all
+Type 3 + factor,1.0,280,0.0,2,0.8269,0.05,common,all
+Type 3 + factor,1.0,280,0.0,3,0.5943,0.0511,common,all
+Type 3 + factor,1.0,280,0.0,4,0.5794,0.0501,common,all
+Type 4,0.5,280,0.0,0,0.1915,0.0201,common,sparse
+Type 4,0.5,280,0.0,1,0.1868,0.0257,common,sparse
+Type 4,0.5,280,0.0,2,0.182,0.0238,common,sparse
+Type 4,0.5,280,0.0,3,0.2028,0.0186,common,sparse
+Type 4,0.5,280,0.0,4,0.2012,0.0217,common,sparse
+Type 4,1.0,280,0.0,0,0.1698,0.021,common,lasso
+Type 4,1.0,280,0.0,1,0.1999,0.0246,common,sparse
+Type 4,1.0,280,0.0,2,0.1859,0.0241,common,sparse
+Type 4,1.0,280,0.0,3,0.1696,0.0195,common,sparse
+Type 4,1.0,280,0.0,4,0.2003,0.0234,common,sparse
+Type 4,1.0,280,0.1,0,0.2205,0.025,common,sparse
+Type 4,1.0,280,0.1,1,0.1888,0.0216,common,sparse
+Type 4,1.0,280,0.1,2,0.1922,0.0214,common,sparse
+Type 4,1.0,280,0.1,3,0.2315,0.018,common,sparse
+Type 4,1.0,280,0.1,4,0.2088,0.0244,common,sparse
+Type 4,1.0,280,0.4,0,0.2043,0.0199,local,sparse
+Type 4,1.0,280,0.4,1,0.1853,0.0281,local,sparse
+Type 4,1.0,280,0.4,2,0.1735,0.0229,local,sparse
+Type 4,1.0,280,0.4,3,0.1994,0.0206,local,sparse
+Type 4,1.0,280,0.4,4,0.1877,0.0231,local,sparse
+Type 4,10.0,800,0.0,0,0.034,0.0224,common,lasso
+Type 4,10.0,800,0.0,1,0.0177,0.0225,common,lasso
+Type 4,10.0,800,0.0,2,0.0128,0.0225,common,lasso
+Type 4,10.0,800,0.0,3,0.0236,0.0223,common,lasso
+Type 4,10.0,800,0.0,4,0.0216,0.0222,common,lasso
+Type 4,10.0,800,0.05,0,0.0348,0.0223,local,lasso
+Type 4,10.0,800,0.05,1,0.0263,0.0232,local,lasso
+Type 4,10.0,800,0.05,2,0.0198,0.0227,local,lasso
+Type 4,10.0,800,0.05,3,0.0282,0.0221,local,lasso
+Type 4,10.0,800,0.05,4,0.0955,0.0224,local,lasso
+Type 4,10.0,800,0.2,0,0.0348,0.0223,local,lasso
+Type 4,10.0,800,0.2,1,0.0263,0.0233,local,lasso
+Type 4,10.0,800,0.2,2,0.0218,0.0229,local,lasso
+Type 4,10.0,800,0.2,3,0.0271,0.0222,local,lasso
+Type 4,10.0,800,0.2,4,0.0921,0.0225,local,lasso
+mix 50:50,1.0,280,0.0,0,0.3687,0.5917,common,lasso+near
+mix 50:50,1.0,280,0.0,1,0.3798,0.6311,common,lasso+near
+mix 50:50,1.0,280,0.0,2,0.3686,0.6101,common,lasso+near
+mix 50:50,1.0,280,0.0,3,0.3885,0.6068,common,lasso+near
+mix 50:50,1.0,280,0.0,4,0.3766,0.6093,common,lasso+near
+mix 50:50,10.0,280,0.0,0,0.2667,0.5086,common,lasso+near
+mix 50:50,10.0,280,0.0,1,0.2625,0.5169,common,lasso+near
+mix 50:50,10.0,280,0.0,2,0.2598,0.4994,common,lasso+near
+mix 50:50,10.0,280,0.0,3,0.2505,0.5071,common,lasso+near
+mix 50:50,10.0,280,0.0,4,0.2464,0.5096,common,lasso+near
+mix 50:50 + factor,1.0,280,0.0,0,0.5661,0.5111,common,lasso+near
+mix 50:50 + factor,1.0,280,0.0,1,0.5578,0.5142,common,lasso+near
+mix 50:50 + factor,1.0,280,0.0,2,0.5652,0.5206,common,lasso+near
+mix 50:50 + factor,1.0,280,0.0,3,0.5778,0.4902,common,lasso+near
+mix 50:50 + factor,1.0,280,0.0,4,0.5268,0.5153,common,lasso+near
+mix 75:25,1.0,280,0.0,0,0.6176,0.2848,common,lasso+near
+mix 75:25,1.0,280,0.0,1,0.6534,0.3215,common,lasso+near
+mix 75:25,1.0,280,0.0,2,0.6056,0.2903,common,lasso+near
+mix 75:25,1.0,280,0.0,3,0.6197,0.2876,common,lasso+near
+mix 75:25,1.0,280,0.0,4,0.6138,0.2944,common,lasso+near
+source,1.0,280,0.0,0,0.0492,1.0,common,lasso
+source,1.0,280,0.0,1,0.048,0.9966,common,lasso
+source,1.0,280,0.0,2,0.0374,1.0,common,lasso
+source,1.0,280,0.0,3,0.0451,1.0,common,lasso
+source,1.0,280,0.0,4,0.0474,1.0,common,lasso

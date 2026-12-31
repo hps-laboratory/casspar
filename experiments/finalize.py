@@ -1,8 +1,8 @@
-"""Aggregate the CASSPAR runs of version 1.4 and add the baselines.
+"""Aggregate the CASSPAR runs of version 1.4.1 and add the baselines.
 
 LR, LiNGAM and CASSPAR-naive (version 0.1) do not depend on the version of CASSPAR. Their aggregates over the
 same 200 data sets are taken from ``data_v1`` unless they were recomputed with ``monte_carlo.py --methods``.
-Writes ``data_v1_4/<grid>/*.csv``.
+Writes ``data_v1_4_1/<grid>/*.csv``.
 
 Usage: python finalize.py revision large_t
 """
@@ -18,7 +18,7 @@ KEYS = ["x_spatial", "P", "type", "T"]
 
 
 def finalize(grid):
-    src, out = HERE / "results" / f"v1_4_{grid}", HERE / "data_v1_4" / grid
+    src, out = HERE / "results" / f"v1_4_1_{grid}", HERE / "data_v1_4_1" / grid
     n_all = sum(1 for line in (src / "results.jsonl").read_text().splitlines() if line.strip())
     df = load_results(src)
     aggregate_results(src, out)
