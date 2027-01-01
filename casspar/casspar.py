@@ -1,4 +1,4 @@
-"""CASSPAR: Causal Structure Search for the Spatial Autoregressive Model (version 1.4.1).
+"""CASSPAR: Causal Structure Search for the Spatial Autoregressive Model (version 1.5).
 
 Model, for every sample n:
 
@@ -10,16 +10,10 @@ and A has a zero diagonal with sum_j |a_ij| < 1 for every row.
 
 Estimation (see :class:`CASSPAR`):
 
-1. Spatial structure. The disturbances e = (I - A) y - [x_i' b_i]_i are fitted by
-   quasi-maximum likelihood jointly in A, the coefficients b_i of the covariates
-   and the scales sigma_i, with A restricted to a candidate support.
-   The candidate supports are (i) the pairs of locations within a distance d, for a few
-   values of d, and sparse subsets of them, and (ii) supports without a
-   distance limit from the adaptive Lasso, alone and joined with the nearest neighbors.
-   The support is selected by blocked cross-validation of the held-out quasi-likelihood,
-   and the selected one is fitted without a penalty. The same score decides
-   whether the b_i are common to all locations (more accurate if the covariates have
-   the same effect everywhere) or free (A does not depend on that assumption).
+1. Fit a Lasso on all ordered pairs. Refit its support without the L1
+   penalty. Both stages use least-squares residuals and a log barrier
+   on the absolute row sums. Prediction CV tunes the Lasso. Slopes are common
+   by default. Optional blocked CV compares common and local slopes.
 2. Coefficients. beta and alpha are estimated by least squares of (I - A) y
    on [1, X].
 
@@ -28,6 +22,10 @@ scalar normalization gives the same A, beta and predictions.
 """
 
 import warnings
+
+from joblib import Parallel, delayed
+from scipy.sparse.linalg import LinearOperator, cg
+from sklearn.model_selection import KFold
 
 import numpy as np
 from scipy.optimize import minimize
@@ -43,10 +41,9 @@ class CASSPAR:
     Parameters
     ----------
     coords : array-like, shape (n_locations, n_dims), optional
-        Coordinates of the locations, used for the candidate supports that consist of
-        the pairs within a distance d. Without them, these are replaced by all pairs.
+        Used for the disturbance pilot and the optional distance-only baseline.
     cv_folds : int, optional (default=3)
-        Number of contiguous blocks of samples in the cross-validation.
+        Number of folds for Lasso tuning and, in auto mode, outer validation.
     samples_per_candidate : float, optional (default=12)
         A distance d is tried only if the mean number of candidates per
         location is at most ``n_samples / samples_per_candidate``.
@@ -57,29 +54,49 @@ class CASSPAR:
         G of the quasi-likelihood: u^4 / 4 for ``"sub"`` (negative, e.g. uniform) and
         log cosh u for ``"super"`` (positive). The theory of the paper takes the sign as
         known; ``"auto"`` estimates it from the data (:func:`is_sub_gaussian`).
-    covariate_effects : {"auto", "common", "local"}, optional (default="auto")
-        Coefficients of the covariates while A is estimated: common to all locations,
-        or free at each location (``"local"``, version 1.1). ``"auto"`` fits both and keeps
-        the one with the smaller cross-validation score. ``"common"`` is sensitive to small
-        differences among the locations when the covariates explain most of the variance.
+    covariate_effects : {"common", "local", "auto"}, optional (default="common")
+        Use shared slopes while estimating A. Choose ``"local"`` to allow
+        location-specific slopes, or ``"auto"`` to compare both by blocked CV.
+        The final regression always uses pooled coefficients.
     long_range : bool, optional (default=True)
-        Also try the supports of :func:`lasso_supports`, which have no distance limit. With
-        ``False``, only pairs within a distance d are possible (as in version 1.3).
+        Use post-Lasso. False reproduces the v1.4.0 distance-only control,
+        without the log barrier. Only that control uses max_radii and
+        samples_per_candidate.
+    lambda_multipliers : array-like, optional
+        Positive multipliers for the sample-scaled Lasso path.
+    random_state : int, default=32
+        Shuffle seed for inner K-fold splits. Outer blocks are contiguous.
+    n_jobs : int, default=1
+        Parallel workers for inner-fold fits. Use 1 in parallel simulations.
 
     Attributes
     ----------
     covariate_effects_ : str
-        The choice used, ``"common"`` or ``"local"``. If it is ``"local"``, ``coef_`` is only
-        an average over the locations.
+        Slopes used to estimate A, ``"common"`` or ``"local"``.
     effects_scores_ : dict
-        Cross-validation score of each choice.
+        Outer scores in auto mode, empty for fixed post-Lasso fits.
+        The distance-only control reports the support CV score per mode.
     rho_ : float
-        Largest absolute row sum of A. A value of 1 or more (reported by a warning) contradicts
-        the assumptions, e.g. because the disturbances of different locations are correlated.
+        Maximum absolute row sum of A.
+    lambda_, lambda_multiplier_ : float or None
+        Full-data penalty and selected multiplier for post-Lasso.
+    initial_adjacency_matrix_ : ndarray or None
+        Lasso fit before removing the L1 penalty.
+    converged_ : bool or None
+        Stationarity checks for the pilot, CV and refits. None for the
+        distance-only baseline, which does not report this diagnostic.
     """
 
     def __init__(self, coords=None, cv_folds=3, samples_per_candidate=12.0, max_radii=5, disturbances="auto",
-                 covariate_effects="auto", long_range=True):
+                 covariate_effects="common", long_range=True, *, lambda_multipliers=None,
+                 random_state=32, n_jobs=1):
+        grid = [0.5, 1, 2, 4, 6, 8] if lambda_multipliers is None else lambda_multipliers
+        grid = np.asarray(grid, dtype=float)
+        if grid.ndim != 1 or not grid.size or not np.all(np.isfinite(grid) & (grid > 0)):
+            raise ValueError("lambda_multipliers must be a nonempty vector of positive numbers.")
+        self._grid = np.unique(grid)
+        self._random_state = random_state
+        self._n_jobs = n_jobs
         if covariate_effects not in ("auto", "common", "local"):
             raise ValueError('covariate_effects must be "auto", "common" or "local".')
         if disturbances not in ("auto", "sub", "super"):
@@ -109,6 +126,11 @@ class CASSPAR:
         self : object
         """
         Y, X = _check_data(Y, X)
+        self.lambda_ = self.lambda_multiplier_ = self.initial_adjacency_matrix_ = None
+        self.converged_ = None
+        if self._long_range:
+            return self._fit_post_lasso(Y, X)
+        # Distance-only benchmark: preserve the original v1.4.0 pipeline.
         # Centering at every location absorbs location-specific intercepts; the scaling is only numerical.
         scale = Y.std()
         if not scale > 0:
@@ -131,6 +153,74 @@ class CASSPAR:
             warnings.warn(f"The largest absolute row sum of A is {self.rho_:.2f} >= 1: the assumptions may not hold "
                           "(e.g. spatially correlated disturbances), so A should be interpreted with care.")
         return self
+
+    def _fit_post_lasso(self, Y, X):
+        n, p = Y.shape
+        if p < 2 or np.any(Y.std(0) == 0):
+            raise ValueError("Need at least two locations, all nonconstant.")
+        k = self._cv_folds
+        if k < 2 or n < k:
+            raise ValueError("cv_folds must be between 2 and the sample count.")
+        if self._covariate_effects == "auto" and n - int(np.ceil(n / k)) < k:
+            raise ValueError("Not enough samples for nested CV in auto mode.")
+        coords = self._coords
+        if coords is not None:
+            if coords.ndim == 1:
+                coords = coords[:, None]
+            coords = check_array(coords)
+            if len(coords) != p or len(np.unique(coords, axis=0)) != p:
+                raise ValueError("Provide distinct coordinates for each location.")
+
+        self.covariate_effects_ = self._covariate_effects
+        self.effects_scores_ = {}
+        ok = True
+        if self._covariate_effects == "auto":
+            # Repeat tuning within each training split to avoid leakage.
+            scores = {"common": [], "local": []}
+            for tr, te in KFold(k).split(Y):
+                for mode, losses in scores.items():
+                    result = self._tune(Y[tr], X[tr], coords, mode == "common")
+                    ok &= result["ok"]
+                    losses.append(_validation_loss(Y[tr], X[tr], Y[te], X[te], result))
+            self.effects_scores_ = {m: float(np.mean(s)) for m, s in scores.items()}
+            self.covariate_effects_ = min(self.effects_scores_, key=self.effects_scores_.get)
+        sel = self._tune(Y, X, coords, self.covariate_effects_ == "common")
+        self._A = sel["adjacency"]
+        self._coef, self._intercept = _coefficients(Y, X, self._A)
+        self._selection = sel
+        self.initial_adjacency_matrix_ = sel["pilot"]
+        self.lambda_ = sel["strength"]
+        self.lambda_multiplier_ = sel["multiplier"]
+        self.converged_ = bool(ok and sel["ok"])
+        if not self.converged_:
+            warnings.warn("At least one pilot, CV or final fit did not converge.", RuntimeWarning)
+        return self
+
+    def _tune(self, Y, X, coords, common):
+        folds = KFold(self._cv_folds, shuffle=True, random_state=self._random_state)
+        jobs = []
+        ok = True
+        for tr, te in folds.split(Y):
+            y, x = Y[tr], X[tr]
+            sub, success = _detect(y, x, coords, self._disturbances)
+            ok &= success
+            unit = _penalty_unit(y, x, sub, common)
+            for c in self._grid:
+                jobs.append(delayed(_prediction_error)(y, x, Y[te], X[te], unit * c, sub, common))
+        fits = Parallel(n_jobs=self._n_jobs)(jobs)
+        ok &= all(f[1] for f in fits)
+        mse = np.array([f[0] for f in fits]).reshape(self._cv_folds, -1)
+        multiplier = _select(mse, self._grid)
+        sub, success = _detect(Y, X, coords, self._disturbances)
+        strength = multiplier * _penalty_unit(Y, X, sub, common)
+        pilot, b, alpha, first = _solve(Y, X, 1 - np.eye(Y.shape[1]), strength, sub, common)
+        # Keep exactly the selected support eligible; remove only the L1 term.
+        A, second = pilot, True
+        if pilot.any():
+            A, b, alpha, second = _solve(Y, X, pilot, 0., sub, common)
+        return dict(adjacency=A, beta=b, alpha=alpha, sub_gaussian=sub, pilot=pilot,
+                    scores=dict(zip(self._grid, mse.mean(0))), strength=strength, multiplier=multiplier,
+                    ok=ok and success and first and second, radius=None, support="lasso-post")
 
     def predict(self, X):
         """Predict Y from X with the reduced form y = (I - A)^{-1} (X beta + alpha)."""
@@ -177,13 +267,12 @@ class CASSPAR:
 
     @property
     def support_type_(self):
-        """Selected type of support: ``"all"`` pairs within d, their ``"sparse"`` subset, ``"lasso"`` or
-        ``"lasso+near"`` (joined with the nearest neighbors)."""
+        """Selected support, lasso-post or all (distance control)."""
         return None if self._selection is None else self._selection["support"]
 
     @property
     def cv_scores_(self):
-        """Mean held-out quasi-negative-log-likelihood per candidate support ``(d, type)``."""
+        """Inner MSE by multiplier, or held-out loss by radius for the distance control."""
         return None if self._selection is None else self._selection["scores"]
 
     @property
@@ -268,6 +357,12 @@ def _by_location(b, P, K):
 _REJECTED = 1e10  # value of the objective at inadmissible trial steps
 
 
+def _slogdet(B):
+    # macOS Accelerate may set floating-point flags even for regular matrices.
+    with np.errstate(all="ignore"):
+        return np.linalg.slogdet(B)
+
+
 def _minimize(f, x0, **kwargs):
     """L-BFGS-B, restarted from the returned point until nothing is gained if a trial step was rejected.
 
@@ -323,7 +418,7 @@ def quasi_ml(Y, X, support, A_init=None, sub_gaussian=False, maxiter=2000, commo
         s = theta[na + nb:]
         sig = np.exp(s)
         B = np.eye(P) - A
-        sign, logdet = np.linalg.slogdet(B)
+        sign, logdet = _slogdet(B)
         if sign <= 0:
             return _REJECTED, np.zeros_like(theta)
         U = (Y - Y @ A.T - _effects(X, theta[na:na + nb])) / sig
@@ -458,26 +553,18 @@ def is_sub_gaussian(Y, X, support, common=True):
 def _candidates(Y, X, masks, near, multipliers, sub_gaussian, common=True, only=None):
     """Quasi-ML fits (started from A = 0) on all candidate supports, or on the candidate ``only``.
 
-    Keys: ``(d, "all")`` for the pairs within d and ``(d, "sparse")`` for the subset that
-    :func:`adaptive_support` keeps of them; ``(c, "lasso")`` and ``(c, "lasso+near")`` for the
-    Lasso support with multiplier c, alone and joined with the nearest neighbors ``near``.
+    Keys: ``(d, "all")`` for the pairs within d; ``(c, "lasso")`` and ``(c, "lasso+near")`` for the Lasso support with multiplier c, alone
+    and joined with the nearest neighbors ``near``.
     """
-    def fit(S):
-        return quasi_ml(Y, X, S, None, sub_gaussian, common=common)[0]
-
     out = {}
     for d, M in masks.items():
-        if only is None or only in ((d, "all"), (d, "sparse")):
-            A = fit(M)
-            if only != (d, "sparse"):
-                out[(d, "all")] = A
-            if only != (d, "all"):
-                out[(d, "sparse")] = fit(adaptive_support(Y, X, A, sub_gaussian, common))
+        if only is None or only == (d, "all"):
+            out[(d, "all")] = quasi_ml(Y, X, M, None, sub_gaussian, common=common)[0]
     if multipliers and (only is None or "lasso" in only[1]):
         for c, S in lasso_supports(Y, X, multipliers, sub_gaussian, common).items():
             for key, T in (((c, "lasso"), S), ((c, "lasso+near"), None if near is None else S | near)):
                 if T is not None and (only is None or only == key):
-                    out[key] = fit(T)
+                    out[key] = quasi_ml(Y, X, T, None, sub_gaussian, common=common)[0]
     return out
 
 
@@ -505,7 +592,7 @@ def _penalized_ml(Y, residual, A0, s0, weights, sub_gaussian, maxiter=500):
         A[idx] = z[:m] - z[m:2 * m]
         B = np.eye(P) - A
         with np.errstate(all="ignore"):
-            sign, logdet = np.linalg.slogdet(B)
+            sign, logdet = _slogdet(B)
             sig = np.exp(z[2 * m:])
             R = residual(Y @ B.T) / sig
             G, dG = _G(R, sub_gaussian)
@@ -524,7 +611,7 @@ def _penalized_ml(Y, residual, A0, s0, weights, sub_gaussian, maxiter=500):
     return np.where(np.abs(A) > 1e-6, A, 0.0), res.x[2 * m:]
 
 
-def adaptive_support(Y, X, A, sub_gaussian=False, common=True, log_scales=None):
+def adaptive_support(Y, X, A, sub_gaussian=False, common=True, log_scales=None, maxiter=500):
     """Support left by the second stage of the adaptive Lasso, started from the estimate A.
 
     The nonzero elements of A are fitted again with the penalty weights
@@ -538,10 +625,10 @@ def adaptive_support(Y, X, A, sub_gaussian=False, common=True, log_scales=None):
     s0 = np.log(residual(Y).std(0) + 1e-12) if log_scales is None else log_scales
     weights = np.full((P, P), np.inf)
     weights[S] = np.log(N * P ** 2) / N / np.abs(A[S])
-    return _penalized_ml(Y, residual, A, s0, weights, sub_gaussian)[0] != 0
+    return _penalized_ml(Y, residual, A, s0, weights, sub_gaussian, maxiter)[0] != 0
 
 
-def lasso_supports(Y, X, multipliers=(4.0, 2.0, 1.0, 0.5), sub_gaussian=False, common=True):
+def lasso_supports(Y, X, multipliers=(4.0, 2.0, 1.0, 0.5), sub_gaussian=False, common=True, maxiter=500):
     """Supports over all pairs of locations from the adaptive Lasso (proposed by R. Tanaka for version 1.2).
 
     For each lambda = multiplier * sqrt(log(P) / N), the negative quasi-log-likelihood plus
@@ -555,16 +642,15 @@ def lasso_supports(Y, X, multipliers=(4.0, 2.0, 1.0, 0.5), sub_gaussian=False, c
     A, s = np.zeros((P, P)), np.log(residual(Y).std(0) + 1e-12)
     out = {}
     for c in sorted(multipliers, reverse=True):  # each fit starts from the previous one
-        A, s = _penalized_ml(Y, residual, A, s, off * c * np.sqrt(np.log(P) / N), sub_gaussian)
-        out[c] = adaptive_support(Y, X, A, sub_gaussian, common, s)
+        A, s = _penalized_ml(Y, residual, A, s, off * c * np.sqrt(np.log(P) / N), sub_gaussian, maxiter)
+        out[c] = adaptive_support(Y, X, A, sub_gaussian, common, s, maxiter)
     return out
 
 
 def _heldout_nll(train, valid, A, sub_gaussian, common=True):
     """Held-out quasi-negative-log-likelihood of the support of A, with A, b and sigma fitted on ``train``."""
     A, b, sig, _ = quasi_ml(*train, A != 0, A, sub_gaussian, common=common)
-    with np.errstate(all="ignore"):  # Accelerate (macOS) sets floating-point flags even for regular matrices
-        sign, logdet = np.linalg.slogdet(np.eye(len(A)) - A)
+    sign, logdet = _slogdet(np.eye(len(A)) - A)
     if sign <= 0:
         return np.inf
     Y, X = valid
@@ -577,8 +663,7 @@ def select_support(Y, X, coords=None, cv_folds=3, samples_per_candidate=12.0, ma
     """Estimate A from the centered Y and X, choosing the support by blocked cross-validation.
 
     Candidate supports: for each distance d of :func:`candidate_radii` (all pairs
-    if ``coords`` is None), all pairs within d and the subset of them kept by
-    :func:`adaptive_support`; with ``long_range``, also those of :func:`lasso_supports`, alone and
+    if ``coords`` is None), all pairs within d; with ``long_range``, also those of :func:`lasso_supports`, alone and
     joined with the nearest neighbors. Each candidate is fitted to all blocks but one and
     scored by the quasi-negative-log-likelihood of the held-out block. If ``sub_gaussian`` is
     None, the function G is chosen once by :func:`is_sub_gaussian` with the nearest neighbors.
@@ -611,3 +696,327 @@ def select_support(Y, X, coords=None, cv_folds=3, samples_per_candidate=12.0, ma
     A = _candidates(Y, X, masks, near, multipliers, sub, common, only=best)[best]
     return {"adjacency": A, "radius": None if "lasso" in best[1] else best[0], "support": best[1],
             "scores": scores, "sub_gaussian": sub}
+
+
+# Sample-scaled Lasso and barrier-constrained post-selection refit.
+
+
+def _projection(X, common):
+    """Orthogonally remove the intercept and common or local covariate slopes."""
+    n, p, k = X.shape
+    if common:
+        D = np.column_stack([np.ones(n*p), X.reshape(n*p, k)])
+        rank = np.linalg.matrix_rank(D)
+        Q = np.linalg.svd(D, full_matrices=False)[0][:, :rank] if rank < k+1 else np.linalg.qr(D)[0]
+        return lambda e: e - (Q @ (Q.T @ e.ravel())).reshape(e.shape)
+
+    # Partial out each local design first, then the shared intercept.
+    Z = X.transpose(1, 0, 2)
+    inverse = np.linalg.pinv(Z)
+    def remove(e):
+        t = e.T[:, :, None]
+        return (t - Z @ (inverse @ t))[:, :, 0].T
+    ones = remove(np.ones((n, p)))
+    norm = (ones**2).sum()
+    if norm < 1e-20:
+        return remove
+    return lambda e: remove(e) - ones * ((ones * e).sum() / norm)
+
+
+def _slopes(Y, X, A, common):
+    if common:
+        return _coefficients(Y, X, A)
+    Z = X.transpose(1, 0, 2)
+    inverse = np.linalg.pinv(Z)
+    t = (Y - Y @ A.T).T[:, :, None]
+    u = np.ones_like(t)
+    r = u - Z @ (inverse @ u)
+    norm = (r*r).sum()
+    alpha = (r*t).sum()/norm if norm > 1e-20 else 0.
+    return (inverse @ (t-alpha))[:, :, 0], alpha
+
+
+def _penalty_unit(Y, X, sub, common):
+    # Zero-matrix stationarity threshold, adjusted for the barrier slope.
+    n = len(Y)
+    project = _projection(X, common)
+    v = Y / Y.std()
+    e = project(v)
+    if np.any(np.linalg.norm(e, axis=0) < 1e-12):
+        raise ValueError("Each location needs positive residual variance.")
+    s = (e**4).mean(0)**.25 if sub else _scale(e)
+    gradient = project(_G(e/s, sub)[1]/s).T @ v / n
+    np.fill_diagonal(gradient, 0.)
+    return max(0., abs(gradient).max() - n**-.5) / np.sqrt(n)
+
+
+def _prediction_error(Y, X, V, Z, strength, sub, common):
+    A, b, alpha, ok = _solve(Y, X, 1-np.eye(Y.shape[1]), strength, sub, common)
+    rhs = (Z @ b if common else _local_effects(Z, b)) + alpha
+    pred = np.linalg.solve(np.eye(len(A))-A, rhs.T).T
+    return np.mean((V-pred)**2), ok
+
+
+def _validation_loss(Y, X, V, Z, fit):
+    A, b, alpha = fit["adjacency"], fit["beta"], fit["alpha"]
+    sub = fit["sub_gaussian"]
+    def residual(y, x):
+        return y - y @ A.T - (x @ b if b.ndim == 1 else _local_effects(x, b)) - alpha
+    e = residual(Y, X)
+    s = (e**4).mean(0)**.25 if sub else _scale(e)
+    G = _G(residual(V, Z)/s, sub)[0]
+    return -_slogdet(np.eye(len(A))-A)[1] + np.log(s).sum() + G.mean(0).sum()
+
+
+def _select(errors, grid):
+    """Largest penalty within one standard error of the best mean MSE."""
+    means = errors.mean(axis=0)
+    best = means.argmin()
+    se = errors.std(axis=0, ddof=1) / np.sqrt(len(errors))
+    return float(grid[means <= means[best] + se[best]].max())
+
+
+def _pilot(Y, X, support):
+    """Fit the local log-cosh pilot used only to choose the contrast."""
+    sub_gaussian = False
+    N, P, K = X.shape
+    idx = np.where(support)
+    na, nb = len(idx[0]), P * K
+    A0 = np.zeros((P, P))
+
+    def f(theta):
+        A = np.zeros((P, P))
+        A[idx] = theta[:na]
+        s = theta[na + nb :]
+        sig = np.exp(s)
+        B = np.eye(P) - A
+        sign, logdet = _slogdet(B)
+        if sign <= 0:
+            return 1e10, np.zeros_like(theta)
+        U = (Y - Y @ A.T - _local_effects(X, theta[na : na + nb].reshape(P, K))) / sig
+        G, dG = _G(U, sub_gaussian)
+        D = dG / sig / N
+        gA = np.linalg.inv(B).T - D.T @ Y
+        gb = -np.einsum("npk,np->pk", X, D)
+        return -logdet + s.sum() + G.mean(0).sum(), np.concatenate(
+            [gA[idx], gb.ravel(), 1.0 - (dG * U).mean(0)]
+        )
+
+    # b and sigma are started from least squares given the initial A
+    E0 = Y - Y @ A0.T
+    b0 = np.stack([np.linalg.lstsq(X[:, i], E0[:, i], rcond=None)[0] for i in range(P)])
+    E0 = E0 - _local_effects(X, b0)
+    s0 = np.log(E0.std(0) + 1e-12)
+    theta0 = np.concatenate([A0[idx], b0.ravel(), s0])
+    res = minimize(
+        f,
+        theta0,
+        jac=True,
+        method="L-BFGS-B",
+        bounds=[(-1.0, 1.0)] * na + [(None, None)] * (nb + P),
+        options={"maxiter": 80000, "maxfun": 240000},
+    )
+    A = np.zeros((P, P))
+    A[idx] = res.x[:na]
+    return A, res.x[na : na + nb].reshape(P, K), res.success
+
+
+def _detect(Y, X, coords, disturbances):
+    """Return the sub-Gaussian flag and convergence of the preliminary fit."""
+    if disturbances != "auto":
+        return disturbances == "sub", True
+    support = ~np.eye(Y.shape[1], dtype=bool)
+    if coords is not None:
+        distances = np.linalg.norm(coords[:, None] - coords[None, :], axis=2)
+        np.fill_diagonal(distances, np.inf)
+        # Smallest radius that gives every location at least one neighbor.
+        radius = distances.min(1).max()
+        support = neighbor_mask(coords, radius)
+    v = (Y - Y.mean(0)) / Y.std()
+    sx = X.std((0, 1))
+    z = (X - X.mean(0)) / np.where(sx > 0, sx, 1)
+    A, b, ok = _pilot(v, z, support)
+    E = v - v @ A.T - _local_effects(z, b)
+    if np.any(E.std(0) == 0):
+        raise ValueError("Undefined pilot kurtosis.")
+    return bool(np.mean((E / E.std(0)) ** 4) - 3 < 0), bool(ok)
+
+
+# Penalized quasi-likelihood with pooled least-squares residuals
+
+
+def _scale(e):
+    """Profile the log-cosh scale at each location by Newton iteration."""
+    s = 0.65 * np.sqrt(np.mean(e * e, 0))
+    for _ in range(50):
+        z = e / s
+        t = np.tanh(z)
+        h = (z * t).mean(0)
+        d = (h - 1) / (h + (z * z * (1 - t * t)).mean(0))
+        s = s * np.exp(d)
+        if abs(d).max() < 1e-10:
+            break
+    return s
+
+
+def _prox(z, th, mu):
+    """Proximal map of weighted L1 plus the row-wise log barrier."""
+    u = np.maximum(abs(z) - th, 0)
+    k = np.arange(1, z.shape[1] + 1)
+    d = np.sort(u, 1)[:, ::-1].cumsum(1) - 1
+    t = ((d + np.sqrt(d * d + 4 * k * mu)) / (2 * k)).max(1)
+    return np.sign(z) * np.maximum(0, u - t[:, None])
+
+
+def _newton_step(A, active, out, v, k, u, C, hp, s, n, sign, mu, room, rhs):
+    """Apply the profiled Hessian without constructing a dense matrix."""
+
+    def mv(d):
+        da = np.zeros_like(A)
+        da[active] = d
+        de = out(-v @ da.T)
+        ds = (k * de).sum(0) / (k * u).sum(0)
+        dg = C @ da.T @ C - out((hp * de - k * ds) / s**2).T @ v / n
+        dg += sign * (mu * (sign * da).sum(1) / room**2)[:, None]
+        return dg[active] + 1e-8 * d
+
+    diag = (((hp.T @ (v * v)) / n / s[:, None] ** 2) + mu / room[:, None] ** 2)[active]
+    H = LinearOperator((len(rhs),) * 2, matvec=mv, dtype=float)
+    pre = LinearOperator(H.shape, matvec=lambda d: d / diag, dtype=float)
+    return cg(H, rhs, M=pre, rtol=1e-4, atol=1e-10, maxiter=100)[0]
+
+
+def _refine(A, off, penalties, mu, out, scale, v, sub, gap, tol):
+    """Polish a stalled solution by Newton steps on the active coefficients."""
+    n, p = v.shape
+    best = A.copy()
+    bestgap = gap(A)
+    if bestgap > 0.05:
+        return best
+    for _ in range(18):
+        if bestgap < tol:
+            break
+        B = np.eye(p) - A
+        C = np.linalg.inv(B).T
+        e = out(v @ B.T)
+        s = scale(e)
+        u = e / s
+        h = u**3 if sub else np.tanh(u)
+        hp = 3 * u**2 if sub else 1 - h * h
+        k = h + u * hp
+        g = C - out(h / s).T @ v / n
+        room = 1 - abs(A).sum(1)
+        threshold = penalties + mu / room[:, None]
+        active = off & ((A != 0) | (abs(g) > threshold))
+        sign = np.where(A != 0, np.sign(A), -np.sign(g)) * active
+        rhs = -(g + threshold * sign)[active]
+        if not rhs.size:
+            break
+
+        dx = _newton_step(A, active, out, v, k, u, C, hp, s, n, sign, mu, room, rhs)
+        if not np.isfinite(dx).all():
+            break
+        trial = A.copy()
+        trial[active] += dx
+        trial[sign * trial <= 0] = 0
+        if abs(trial).sum(1).max() >= 1:
+            break
+        A = trial
+        err = gap(A)
+        if err < bestgap:
+            bestgap = err
+            best = A.copy()
+    return best
+
+
+def _fit(Y, X, initial, strength, sub, history, common=True, limit=80000, tol=3e-5):
+    """Fit on the supplied support, with a log barrier in both stages."""
+    n, p = Y.shape
+    v = Y / Y.std()
+    out = _projection(X, common)
+    e0 = out(v)
+    if np.any(np.linalg.norm(e0, axis=0) < 1e-12):
+        raise ValueError("Each location needs positive residual variance.")
+    s0 = _scale(e0)
+    scale = (lambda e: (e**4).mean(0) ** 0.25) if sub else _scale
+    mu = 1 / np.sqrt(n)
+    off = initial != 0
+    penalties = np.zeros_like(initial)
+    # Zero pilot entries are excluded from the optimization altogether.
+    penalties[off] = strength
+    # Split A into nonnegative parts U and V and optimize log scales.
+    m = int(off.sum())
+    row = np.nonzero(off)[0]
+    sc, weights = (s0 / np.sqrt(np.mean(s0**2)))[row], penalties[off]
+
+    def objective(z):
+        U, V, t = z[:m] * sc, z[m : 2 * m] * sc, z[2 * m :]
+        B, T = np.eye(p), np.zeros((p, p))
+        B[off] -= U - V
+        T[off] = U + V
+        room = 1 - T.sum(1)
+        sign, logdet = _slogdet(B)
+        if room.min() <= 0 or sign <= 0:
+            return 1e10, np.zeros_like(z)
+        s = np.exp(t)
+        w = out(v @ B.T) / s
+        a = abs(w)
+        G, h = (w**4 / 4, w**3) if sub else (a + np.log1p(np.exp(-2 * a)), np.tanh(w))
+        f = -logdet + t.sum() + G.sum() / n + weights @ (U + V) - mu * np.log(room).sum()
+        g = (np.linalg.inv(B).T - out(h / s).T @ v / n)[off]
+        q = weights + (mu / room)[row]
+        return f, np.concatenate([(g + q) * sc, (q - g) * sc, 1 - (w * h).mean(0)])
+
+    def gap(A):
+        """Measure stationarity after profiling the scales, including zero entries."""
+        B = np.eye(p) - A
+        e = out(v @ B.T)
+        s = scale(e)
+        g = np.linalg.inv(B).T - out(((e / s) ** 3 if sub else np.tanh(e / s)) / s).T @ v / n
+        g[~off] = 0
+        return abs(A - _prox(A - g, penalties, mu)).max()
+
+    A, it, ok, ftol = np.zeros_like(initial), 0, False, 1e-11
+    bounds = [(0, None)] * (2 * m) + [(None, None)] * p
+    # Tighten the objective tolerance until the stationarity check passes.
+    for _ in range(40):
+        a = A[off] / sc
+        z = np.concatenate(
+            [np.maximum(a, 0), np.maximum(-a, 0), np.log(scale(out(v @ (np.eye(p) - A).T)))]
+        )
+        r = minimize(
+            objective,
+            z,
+            jac=True,
+            method="L-BFGS-B",
+            bounds=bounds,
+            options={
+                "maxiter": limit - it,
+                "maxfun": 3 * limit,
+                "maxcor": history,
+                "maxls": 20 if history == 30 else 80,
+                "ftol": ftol,
+                "gtol": 1e-6,
+            },
+        )
+        it += r.nit
+        A = np.zeros((p, p))
+        A[off] = (r.x[:m] - r.x[m : 2 * m]) * sc
+        ok = bool(gap(A) < tol)
+        if ok or it >= limit:
+            break
+        ftol = max(ftol * 0.03, 1e-16)
+    if not ok:
+        A = _refine(A, off, penalties, mu, out, scale, v, sub, gap, tol)
+        ok = bool(gap(A) < tol)
+    b, alpha = _slopes(Y, X, A, common)
+    return A, b, alpha, ok
+
+
+def _solve(Y, X, initial, strength, sub, common=True):
+    """Retry with different L-BFGS memory sizes if stationarity fails."""
+    for history in (30, 12, 45, 7):
+        result = _fit(Y, X, initial, strength, sub, history, common)
+        if result[-1]:
+            break
+    return result

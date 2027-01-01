@@ -1,13 +1,15 @@
-"""Figures and LaTeX table bodies of Section 3 and Supplementary Fig. S1 (version 1.4.1).
+"""Figures and LaTeX table bodies of Section 3 and Supplementary Fig. S1 (version 1.5).
 
 Usage::
 
     python make_paper.py        # after monte_carlo.py (revision, large_t) and finalize.py
 
-Writes to ``paper_v1_4_1``.
+Writes to ``paper_v1_5``.
 """
 
+import argparse
 import warnings
+from joblib import Parallel, delayed
 from pathlib import Path
 
 import matplotlib
@@ -24,7 +26,7 @@ from simulation import W_TYPES  # noqa: E402
 
 warnings.filterwarnings("ignore")
 HERE = Path(__file__).resolve().parent
-DATA, OUT = HERE / "data_v1_4_1", HERE / "paper_v1_4_1"
+DATA, OUT = HERE / "data_v1_5", HERE / "paper_v1_5"
 TYPES = tuple(plotting.W_TYPE_LABELS[w] for w in W_TYPES)
 X_NAME = {0.0: "Xindep", 1.5: "Xspatial"}
 
@@ -75,10 +77,13 @@ def true_W():
     plt.close(fig)
 
 
-def single_runs():
+def single_runs(n_jobs=1):
     """Fig. 4(b): A_hat / 0.7 from one data set (P = 49, T = 2000, spatially dependent covariates)."""
     plotting.use_paper_style()
-    runs = {w: run_one(W_type=w, P=49, T=2000, seed=None, x_spatial=1.5, return_arrays=True) for w in W_TYPES}
+    estimates = Parallel(n_jobs=n_jobs)(
+        delayed(run_one)(W_type=w, P=49, T=2000, seed=None, x_spatial=1.5, return_arrays=True, compare_effects=False)
+        for w in W_TYPES)
+    runs = dict(zip(W_TYPES, estimates))
     rows = []
     for m, tag in (("CASSPAR-naive", "naive"), ("CASSPAR", "CASSPAR")):
         fig = plotting.plot_W_types({w: r["A_hat"][m] / 0.7 for w, r in runs.items()})
@@ -88,7 +93,7 @@ def single_runs():
     pd.DataFrame(rows).to_csv(OUT / "single_run_relerr.csv", index=False)
 
 
-def fig_S1():
+def fig_S1(n_jobs=1):
     """Type 3, P = 25, spatially dependent covariates, one data set: CASSPAR for several T."""
     plotting.use_paper_style()
     Ts = (400, 1000, 2000, 6000)
@@ -97,8 +102,10 @@ def fig_S1():
     plotting.plot_W_heatmap(W, axes[0])
     axes[0].set_title("True $W$")
     rows = []
-    for ax, T in zip(axes[1:], Ts):
-        r = run_one(W_type="queen", P=25, T=T, seed=None, x_spatial=1.5, methods=("CASSPAR",), return_arrays=True)
+    estimates = Parallel(n_jobs=n_jobs)(
+        delayed(run_one)(W_type="queen", P=25, T=T, seed=None, x_spatial=1.5,
+                         methods=("CASSPAR",), return_arrays=True, compare_effects=False) for T in Ts)
+    for ax, T, r in zip(axes[1:], Ts, estimates):
         plotting.plot_W_heatmap(r["A_hat"]["CASSPAR"] / 0.7, ax)
         ax.set_title(f"$T = {T:,}$")
         rows.append({"T": T, "RE": r["A_relerr_CASSPAR"], "radius": r["radius_CASSPAR"], "support": r["support_CASSPAR"]})
@@ -127,8 +134,11 @@ def tab_large():
 if __name__ == "__main__":
     OUT.mkdir(exist_ok=True)
     true_W()
-    single_runs()
-    fig_S1()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--n-jobs", type=int, default=1)
+    n_jobs = parser.parse_args().n_jobs
+    single_runs(n_jobs)
+    fig_S1(n_jobs)
     if (DATA / "large_t").exists():
         tab_large()
     figures()

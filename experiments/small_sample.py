@@ -11,7 +11,7 @@ Spatially smooth covariates, uniform disturbances, sd(X beta) / sd(e) given by `
 Every run fits CASSPAR with common and with location-specific coefficients (``auto`` is the one with the
 smaller cross-validation score) and, for the first three groups, also without the Lasso supports
 (``near``, pairs within a distance d only). One JSON line per run is appended to
-``results/v1_4_1_small_sample/results.jsonl``; an interrupted run resumes. Medians: ``data_v1_4_1/small_sample.csv``.
+``results/v1_5_small_sample/results.jsonl``; an interrupted run resumes. Medians: ``data_v1_5/small_sample.csv``.
 
 Usage::  python small_sample.py [--n-seeds 200] [--n-jobs 2]
 """
@@ -25,6 +25,7 @@ import pandas as pd
 
 import simulation as sim
 from monte_carlo import run_jobs
+from run_one import fit_variants
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # also works if casspar is not installed
 from casspar import CASSPAR  # noqa: E402
 
@@ -34,9 +35,9 @@ TYPE = {v: k for k, v in sim.W_TYPE_LABELS.items()}
 # scenario, ratio, N, h
 CONDITIONS = (
     [(t, r, 280, 0.0) for t in ("Type 1", "Type 2", "Type 3", "Type 4") for r in (0.5, 1.0)]
-    + [("source", 1.0, 280, 0.0), ("mix 50:50", 1.0, 280, 0.0), ("mix 75:25", 1.0, 280, 0.0), ("mix 50:50", 10.0, 280, 0.0)]
+    + [("Type 3", 10.0, 280, 0.0), ("source", 1.0, 280, 0.0), ("mix 50:50", 1.0, 280, 0.0), ("mix 75:25", 1.0, 280, 0.0), ("mix 50:50", 10.0, 280, 0.0)]
     + [("Type 3 + factor", 1.0, 280, 0.0), ("mix 50:50 + factor", 1.0, 280, 0.0)]
-    + [(t, r, N, h) for t in ("Type 3", "Type 4") for r, N, hs in ((1.0, 280, (0.1, 0.4)), (10.0, 800, (0.0, 0.05, 0.2)))
+    + [(t, r, N, h) for t in ("Type 3", "Type 4") for r, N, hs in ((1.0, 280, (0.05, 0.1, 0.2, 0.4)), (10.0, 800, (0.0, 0.05, 0.1, 0.2, 0.4)))
        for h in hs]
 )
 
@@ -73,7 +74,8 @@ def metrics(m, A, beta, coords, tag):
     H = m.adjacency_matrix_
     D = np.linalg.norm(coords[:, None] - coords[None], axis=2)
     near, far = (A != 0) & (D < 1.5), (A != 0) & (D >= 1.5)
-    return {f"RE_{tag}": float(np.linalg.norm(H - A) / np.linalg.norm(A)),
+    return {f"Werr_{tag}": float(np.linalg.norm(m.spatial_weight_matrix_ - A / .7) / np.linalg.norm(A / .7)),
+            f"RE_{tag}": float(np.linalg.norm(H - A) / np.linalg.norm(A)),
             f"beta_MAE_rel_{tag}": float(np.abs(m.coef_ - beta).mean() / np.abs(beta).mean()),
             f"source_share_{tag}": float(np.abs(H[:, SOURCE]).sum() / max(np.abs(H).sum(), 1e-12)),
             f"found_near_{tag}": float((H[near] != 0).mean()) if near.any() else None,
@@ -88,14 +90,16 @@ def run(scenario, ratio, N, h, seed):
     out = dict(scenario=scenario, ratio=ratio, N=N, h=h, seed=seed,
                source_share_true=float(np.abs(A[:, SOURCE]).sum() / np.abs(A).sum()))
     heterogeneity = N == 800 or h > 0
-    for tag, long_range in (("auto", True),) + (() if heterogeneity else (("near", False),)):
-        fits = {c: CASSPAR(coords=coords, covariate_effects=c, long_range=long_range).fit(Y, X) for c in ("common", "local")}
-        best = min(fits, key=lambda c: fits[c].effects_scores_[c])
-        out.update(metrics(fits[best], A, beta, coords, tag))
-        out[f"common_chosen_{tag}"] = float(best == "common")
-        if long_range:
-            for c, m in fits.items():
-                out.update(metrics(m, A, beta, coords, c))
+    auto, fits = fit_variants(Y, X, coords)
+    for tag in ("common", "local"):
+        out.update(metrics(fits[tag], A, beta, coords, tag))
+    out.update(metrics(auto, A, beta, coords, "auto"))
+    out["common_chosen_auto"] = float(auto.covariate_effects_ == "common")
+    out["converged"] = all(m.converged_ for m in fits.values())
+    if not heterogeneity:
+        near = CASSPAR(coords=coords, covariate_effects="auto", long_range=False).fit(Y, X)
+        out.update(metrics(near, A, beta, coords, "near"))
+        out["common_chosen_near"] = float(near.covariate_effects_ == "common")
     return out
 
 
@@ -103,10 +107,10 @@ def summarize(path):
     r = pd.read_json(path, lines=True)
     r = r[r["status"] == "ok"]
     g = r.groupby(["scenario", "ratio", "N", "h"])
-    med = [c for c in r if c.startswith(("RE_", "beta_MAE", "source_share", "found_", "precision_", "rho_"))]
-    r_ = [c for c in r if c.startswith(("common_chosen", "zero_"))]
+    med = [c for c in r if c.startswith(("Werr_", "RE_", "beta_MAE", "source_share", "found_", "precision_", "rho_"))]
+    r_ = [c for c in r if c.startswith(("converged", "common_chosen", "zero_"))]
     out = g[med].median().join(g[r_].mean()).join(g.size().rename("n_seed"))
-    out["lasso_chosen"] = g["support_auto"].agg(lambda s: s.fillna("").str.startswith("lasso").mean())
+    out["lasso_chosen"] = g["support_common"].agg(lambda s: s.fillna("").str.startswith("lasso").mean())
     return out
 
 
@@ -115,13 +119,13 @@ if __name__ == "__main__":
     ap.add_argument("--n-seeds", type=int, default=200)
     ap.add_argument("--n-jobs", type=int, default=2)
     a = ap.parse_args()
-    path = HERE / "results" / "v1_4_1_small_sample" / "results.jsonl"
+    path = HERE / "results" / "v1_5_small_sample" / "results.jsonl"
     jobs = [("_".join(map(str, c)) + f"_seed{s}", dict(zip(("scenario", "ratio", "N", "h", "seed"), (*c, s))))
             for s in range(a.n_seeds) for c in CONDITIONS]
     run_jobs("small_sample", run, jobs, path, a.n_jobs)
     out = summarize(path)
-    csv = HERE / "data_v1_4_1" / "small_sample.csv"
+    csv = HERE / "data_v1_5" / "small_sample.csv"
     csv.parent.mkdir(exist_ok=True)
     out.round(4).to_csv(csv)
-    cols = ["RE_auto", "RE_near", "RE_common", "RE_local", "source_share_true", "source_share_auto", "common_chosen_auto", "n_seed"]
+    cols = ["RE_common", "RE_local", "RE_auto", "RE_near", "source_share_true", "source_share_common", "source_share_auto", "common_chosen_auto", "n_seed"]
     print(out[[c for c in cols if c in out]].round(3).to_string())
