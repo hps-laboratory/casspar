@@ -5,8 +5,7 @@ Methods:
 * ``LR``: linear regression of y on X (pooled over locations).
 * ``LiNGAM``: DirectLiNGAM on [X, y] (pooled over locations).
 * ``CASSPAR-naive``: version 0.1 (DirectLiNGAM on Y itself, row-standardization, 2SLS); from ``legacy``.
-* ``CASSPAR``: version 1.4.1 (``casspar.CASSPAR`` with the coordinates of the grid); its two candidates are also
-  recorded as ``CASSPAR-common`` and ``CASSPAR-local``.
+* ``CASSPAR``: version 1.5 with common slopes. Also record the fixed and automatic modes separately.
 
 Procedure: generate W, beta, Y and X (``simulation.py``); standardize X and Y (pooled); split the
 samples into train (80%) and test (20%); fit the methods to the training data; evaluate beta (on the
@@ -38,8 +37,16 @@ def grid_coords(P):
     return np.array([(i, j) for i in range(n) for j in range(n)], dtype=float)
 
 
+def fit_variants(Y, X, coords):
+    """Reuse the full-data refit from auto mode for the selected fixed mode."""
+    auto = CASSPAR(coords=coords, covariate_effects="auto").fit(Y, X)
+    chosen = auto.covariate_effects_
+    other = "local" if chosen == "common" else "common"
+    return auto, {chosen: auto, other: CASSPAR(coords=coords, covariate_effects=other).fit(Y, X)}
+
+
 def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0, x_spatial=0.0,
-            methods=METHODS, return_arrays=False):
+            methods=METHODS, return_arrays=False, compare_effects=True):
     """Run one condition with one seed. ``seed=None`` reproduces the single run of the paper
     (data: seed 0, split: seed 42, beta: ``RandomState(42)``). Returns a dict of metrics."""
     grid_size = int(round(np.sqrt(P)))
@@ -82,17 +89,24 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
         result["rho_hat_CASSPAR-naive"] = float(m.rho_)
     if "CASSPAR" in methods:
         try:
-            # covariate_effects="auto" fits both and keeps the smaller score; done here explicitly to record both
-            fits = {c: CASSPAR(coords=grid_coords(P), covariate_effects=c).fit(Ytr, Xtr) for c in ("common", "local")}
-            for c, f in fits.items():
-                beta_hat[f"CASSPAR-{c}"] = unscale(f.coef_)
-                Y_pred[f"CASSPAR-{c}"] = f.predict(Xte)
-                A_hat[f"CASSPAR-{c}"] = f.adjacency_matrix_
-                result[f"score_CASSPAR-{c}"] = f.effects_scores_[c]
-            m = min(fits.values(), key=lambda f: f.effects_scores_[f.covariate_effects_])
+            if compare_effects:
+                auto, fits = fit_variants(Ytr, Xtr, grid_coords(P))
+                for c, f in {**fits, "auto": auto}.items():
+                    beta_hat[f"CASSPAR-{c}"] = unscale(f.coef_)
+                    Y_pred[f"CASSPAR-{c}"] = f.predict(Xte)
+                    A_hat[f"CASSPAR-{c}"] = f.adjacency_matrix_
+                for c, score in auto.effects_scores_.items():
+                    result[f"score_CASSPAR-{c}"] = score
+                result["effects_CASSPAR-auto"] = auto.covariate_effects_
+                m = fits["common"]
+            else:
+                m = CASSPAR(coords=grid_coords(P)).fit(Ytr, Xtr)
+                fits = {"common": m}
             beta_hat["CASSPAR"] = unscale(m.coef_)
             Y_pred["CASSPAR"] = m.predict(Xte)
             A_hat["CASSPAR"] = m.adjacency_matrix_
+            result["converged_CASSPAR"] = all(f.converged_ for f in fits.values())
+            result["lambda_CASSPAR"] = m.lambda_
             result["rho_hat_CASSPAR"] = m.rho_
             result["radius_CASSPAR"] = m.locality_radius_
             result["support_CASSPAR"] = m.support_type_
@@ -102,6 +116,8 @@ def run_one(W_type="point", P=49, T=1000, seed=0, K=3, rho=0.7, beta_scale=10.0,
             result["error_CASSPAR"] = str(exc)
     for name, A in A_hat.items():
         result[f"A_relerr_{name}"] = float(np.linalg.norm((A_true - A)[off]) / nA)
+        W = A / max(np.abs(A).sum(axis=1).max(), 1e-15)
+        result[f"W_relerr_{name}"] = float(np.linalg.norm(W_true - W) / np.linalg.norm(W_true))
         result[f"nnz_{name}"] = int((A[off] != 0).sum())
     for name in beta_hat:
         result[f"beta_MAE_{name}"] = float(mean_absolute_error(beta, beta_hat[name]))

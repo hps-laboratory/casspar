@@ -21,4 +21,4 @@ print("relative error of A:", np.linalg.norm((A - 0.7 * W)[off]) / np.linalg.nor
 print("beta (true):", np.round(beta, 3))
 print("beta (est.):", np.round(model.coef_, 3))
 print("rho = max row sum of |A|:", round(model.rho_, 3))
-print("selected distance d:", model.locality_radius_, "| support:", model.support_type_)
+print("effects:", model.covariate_effects_, "| lambda:", model.lambda_, "| converged:", model.converged_)

@@ -7,31 +7,31 @@ This repository contains the implementation and the numerical example of the pap
 **CASSPAR** (Causal Structure Search for the Spatial Autoregressive Model) estimates the causal relationships among locations using the spatial autoregressive (SAR) model
 
 $$
-y^{[n]} = A y^{[n]} + X^{[n]} \beta + \alpha + e^{[n]}, \qquad A = \rho W, \qquad n = 1, \dots, N.
+y^{[n]} = \rho W y^{[n]} + X^{[n]} \beta + \alpha + e^{[n]}, \qquad n = 1, \dots, N.
 $$
 
-$A$ (the spatial weight matrix scaled by $\rho$) is regarded as the weighted adjacency matrix of a causal graph, which may be cyclic, and it is estimated from data together with $\beta$.
+$A = \rho W$ (the spatial weight matrix scaled by $\rho$) is regarded as the weighted adjacency matrix of a causal graph, which may be cyclic, and it is estimated from data together with $\beta$.
 
-## Method (version 1.4.1)
+## Method (version 1.5)
 
-**Step 1: spatial structure.** The disturbances $e_i = y_i - \sum_j a_{ij} y_j - \gamma_i^\top x_i$ (all variables centered at each location) are fitted by quasi-maximum likelihood **jointly** in $A$, the coefficients $\gamma_i$ of the covariates of each location, and the scales $\sigma_i$:
+**Step 1. Estimate the spatial structure.** For each candidate matrix $A$, regress $(I-A)y$ on the covariates by least squares. Let $e_i$ denote the residual at location $i$. Estimate $A$ and the scales $\sigma_i$ by minimizing
 
 $$
-\min_{A,\Gamma,\sigma}\; -\log|\det(I-A)| + \sum_i \Bigl\{\log\sigma_i + \frac{1}{N}\sum_n G(e_i^{[n]}/\sigma_i)\Bigr\},
+-\log|\det(I-A)|+\sum_i\left[\log\sigma_i+\frac{1}{N}\sum_n G(e_i^{[n]}/\sigma_i)\right]
+-\frac{1}{\sqrt N}\sum_i\log\left(1-\sum_j |a_{ij}|\right)+\lambda\sum_{i\ne j}|a_{ij}|.
 $$
 
-with $|a_{ij}| \le 1$ and $A$ restricted to a candidate support, started from $A = 0$ (L-BFGS-B). $\gamma_i$ are nuisance parameters (true value $\beta$).
+The diagonal entries of $A$ are fixed at zero. A log barrier keeps the sum of the absolute weights in each row below one.
 
-- $G(u) = u^4/4$ for sub-Gaussian disturbances (negative excess kurtosis) and $\log\cosh u$ for super-Gaussian ones. The theory takes the sign as known (`disturbances="sub"` or `"super"`); by default (`"auto"`) it is estimated from the disturbances of a first fit with $\log\cosh$ on the smallest candidate support.
-- The candidate supports are of two kinds. (i) The pairs within a distance $d$, for at most 5 distances whose mean number of candidates per location is at most $N/12$ (without `coords`: all pairs), and, for each $d$, the subset of these pairs that remains after the second stage of the adaptive Lasso described next. (ii) Supports without a distance limit from the adaptive Lasso: for $\lambda = c\sqrt{\log P/N}$, $c \in \{4, 2, 1, 0.5\}$, the objective above plus $\lambda\sum|a_{ij}|$ is minimized over all pairs, followed by a second fit with the weights $\log(NP^2)/(N|\hat a_{ij}|)$; each support is tried alone and joined with the nearest neighbors. Every candidate is fitted without a penalty, and the support is selected by 3-fold blocked cross-validation of the held-out quasi-likelihood. The Lasso only proposes candidates; consistency requires that $\lambda \to 0$ as $N \to \infty$, which holds for this choice, while the multipliers $c$ are arbitrary. `long_range=False` leaves out (ii).
-- `covariate_effects` decides whether the $\gamma_i$ are common to all locations (`"common"`) or free (`"local"`). By default (`"auto"`), both are fitted and the one with the smaller cross-validation score is kept (`covariate_effects_`). Common coefficients are more accurate if the covariates have the same effect everywhere, but small differences among the locations are absorbed into $\hat A$.
-- A largest absolute row sum of 1 or more contradicts Assumption 3 below. The estimate is returned with a warning (up to version 1.3, $\hat A = 0$ was returned if $|a_{ij}| = 1$ was reached).
+$G(u) = u^4/4$ for sub-Gaussian disturbances (negative excess kurtosis) and $\log\cosh u$ for super-Gaussian ones. The theory takes the sign as known (`disturbances="sub"` or `"super"`); by default (`"auto"`) it is estimated from the disturbances of a first fit with $\log\cosh$.
 
-Version 1.0 first regressed $y$ on the covariates of all locations (`n_locations * n_covariates` coefficients per location) and then estimated $A$ from the residuals. That needs $N > PK + 1$ and fails when $N$ is not much larger than $PK$, because the residuals have few degrees of freedom and become nearly Gaussian. The joint fit has at most $K$ covariate coefficients per location.
+**Step 1-1. Lasso.** Use Lasso to select connections among all ordered pairs of distinct locations. Cross-validation selects a multiplier from a fixed grid. The penalty $\lambda$ is this multiplier times the zero-solution threshold divided by $\sqrt{N}$. If the threshold stays bounded in probability, $\lambda$ tends to zero in probability as $N$ grows.
 
-**Step 2: coefficients.** $\beta$ and $\alpha$ are estimated by least squares of $(I - \hat A) y$ on $[1, X]$. No instruments are needed because $\hat A$ is consistent.
+**Step 1-2. Post-Lasso.** Re-estimate the weights of the connections selected in Step 1-1.
 
-$\rho$ and $W$ are reported as $\hat\rho = \max_i \sum_j |\hat a_{ij}|$ and $\widehat W = \hat A / \hat\rho$; any other scalar normalization gives the same $\hat A$, $\hat\beta$ and predictions.
+**Step 2: coefficients.** $\beta$ and $\alpha$ are estimated by least squares of $(I - \hat A) y$ on $[1, X]$.
+
+**Step 3.** $\rho$ and $W$ are reported as $\hat\rho = \max_i \sum_j |\hat a_{ij}|$ and $\widehat W = \hat A / \hat\rho$; any other scalar normalization gives the same $\hat A$, $\hat\beta$ and predictions.
 
 ### Assumptions and theoretical results
 
@@ -39,9 +39,9 @@ $\rho$ and $W$ are reported as $\hat\rho = \max_i \sum_j |\hat a_{ij}|$ and $\wi
 2. The covariates are independent of the errors, with finite fourth moments, and the covariance matrix of the covariates of each location is positive definite.
 3. Diagonal dominance: $a_{ii} = 0$ and $\sum_{j \ne i} |a_{ij}| < 1$ for every row. This follows from $|\rho| < 1$ and $\max_i \sum_j |w_{ij}| \le 1$ (e.g. a row-standardized $W$). $W$ may be cyclic or symmetric.
 
-Proposition 1: $A$ and $\beta$ are identified. Proposition 2: if the excess kurtoses of the errors are all negative and $G(u)=u^4/4$, then $\hat A$ (including the selected support), $\hat\beta$, $\hat\rho$ and $\widehat W$ are consistent, without any condition on the quasi-likelihood; if they are all positive, consistency holds under the condition that the minimizers of the population quasi-likelihood separate the errors. The results concern the global minimizer and a known sign of the kurtosis. The proofs are in the Supplementary Material of the paper.
+Proposition 1: $A$ and $\beta$ are identified.
 
-Spatially correlated or Gaussian errors violate Assumption 1, and $\hat A$ is then not consistent. Part of the error correlation is absorbed into $\hat A$, so it may not be visible in the residuals; `rho_` $\ge 1$ is a warning sign.
+Spatially correlated or Gaussian errors violate Assumption 1, and $\hat A$ is then not consistent. Part of the error correlation is absorbed into $\hat A$, so it may not be visible in the residuals.
 
 ## Installation
 
@@ -59,7 +59,7 @@ or with pip:
 pip install -e ".[experiments]"
 ```
 
-The library (`casspar/`) depends only on `numpy`, `scipy` and `scikit-learn`. The `experiments` extra adds the packages for the numerical example (including `lingam` for the baselines).
+The library (`casspar/`) depends only on `numpy`, `scipy`, `joblib` and `scikit-learn`. The `experiments` extra adds the packages for the numerical example (including `lingam` for the baselines).
 
 ## Usage
 
@@ -74,14 +74,23 @@ model.adjacency_matrix_       # estimated A = rho W
 model.coef_, model.intercept_ # estimated beta and alpha
 model.rho_                    # max_i sum_j |a_ij|
 model.spatial_weight_matrix_  # A / rho
-model.support_type_           # "all" (pairs within d), "sparse" (subset of them), "lasso" or "lasso+near" (joined with the nearest neighbors)
-model.locality_radius_        # selected distance d (None if a Lasso support was selected)
+model.lambda_                 # full-data Lasso penalty
+model.lambda_multiplier_      # chosen from lambda_multipliers
+model.converged_              # includes pilot fits and cross-validation
 model.covariate_effects_      # "common" or "local"
 model.disturbances_           # "sub" or "super" (sign of the kurtosis used for G)
 model.predict(X_new)          # (I - A)^{-1} (X beta + alpha)
 ```
 
-[examples/quickstart.py](examples/quickstart.py) fits a 5 × 5 grid with queen contiguity (cyclic) and spatially dependent covariates ($N = 2000$): the relative error of $\hat A$ is 0.067, and $\hat\beta = (1.253, -1.315, 6.371)$ against $\beta = (1.257, -1.321, 6.404)$.
+[examples/quickstart.py](examples/quickstart.py) fits a 5 × 5 grid with queen contiguity (cyclic) and spatially dependent covariates ($N = 2000$).
+
+The `covariate_effects` option controls how Step 1 estimates $A$.
+
+- `"common"` (default) uses the same regression coefficients at all locations.
+- `"local"` allows the coefficients to vary by location.
+- `"auto"` compares these options by quasi-likelihood on held-out samples. Only this option adds an outer round of blocked cross-validation. Each training split repeats Steps 1-1 and 1-2.
+
+For comparison, `long_range=False` runs the version 1.4.0 distance-only estimator without the log barrier.
 
 ## Numerical example (revised paper)
 
@@ -92,90 +101,86 @@ bash run_mac.sh small     # only the small samples
 bash run_mac.sh grid      # only the examples of the paper
 ```
 
-`run_mac.sh` prepares the environment of `uv.lock` in `.venv`, runs the steps below in parallel, and packs the results into `casspar_v1.4.1_results.zip`. It can be interrupted; the same command resumes. The 200 seeds need about 170 core hours (small samples 75, the examples of the paper 95; estimated from one seed on Linux). The steps can also be run one by one:
+`run_mac.sh` prepares the environment of `uv.lock` in `.venv`, runs the steps below in parallel, and packs the results into `casspar_v1.5_results.zip`. It can be interrupted; the same command resumes. The default is 200 seeds. To run a three-seed pilot, run `SEEDS=3 bash run_mac.sh` in a clean checkout, or use:
 
 ```bash
 cd experiments
-python monte_carlo.py revision --methods CASSPAR --n-jobs 8   # 4 types x P {9,25,49} x T {400,1000,2000} x X {indep, spatial}, 200 seeds
-python monte_carlo.py large_t --methods CASSPAR --n-jobs 8    # P = 25, T = 6000
-python small_sample.py --n-seeds 200 --n-jobs 8               # P = 49, K = 4, few samples
-python finalize.py revision large_t                           # aggregate, add the baselines of data_v1 -> data_v1_4_1/
-python make_paper.py                                          # figures and table of the paper -> paper_v1_4_1/
+python monte_carlo.py revision --n-seeds 3 --n-jobs 8
+python monte_carlo.py large_t --n-seeds 3 --n-jobs 8
+python small_sample.py --n-seeds 3 --n-jobs 8
+python finalize.py revision large_t
+python make_paper.py --n-jobs 4
 ```
-
-The baselines do not depend on the version of CASSPAR; their aggregates over the same 200 data sets are taken from `data_v1/`. `monte_carlo.py` without `--methods` recomputes them.
 
 `run_one.py` runs one setting. The baselines are LR (least squares of $y$ on $X$, pooled over locations), LiNGAM (DirectLiNGAM applied to $[X, y]$, pooled over locations) and CASSPAR-naive (version 0.1 of the first submission: DirectLiNGAM applied to $y$, then 2SLS; reproduced by `experiments/legacy`).
 
-**The 200 repetitions have not been recomputed with version 1.4.1.** Results of version 1.1 (200 repetitions; medians; spatially dependent covariates; relative error of $\hat A$ and MAE of $\hat\beta$; all conditions in `experiments/data_v1_1/`, figures in `experiments/paper_v1_1/`):
+### Preliminary results (version 1.5)
 
-| Setting | RE, CASSPAR-naive | RE, CASSPAR | MAE, LR | MAE, CASSPAR-naive | MAE, CASSPAR |
-|---|---|---|---|---|---|
-| Type 1 (spread from the center), $P=49$, $T=2000$ | 3.21 | 0.004 | 7.93 | 5.31 | 0.003 |
-| Type 2 (left to right), $P=49$, $T=2000$ | 2.52 | 0.002 | 6.30 | 2.84 | 0.003 |
-| Type 3 (queen, cyclic), $P=49$, $T=2000$ | 5.53 | 0.070 | 12.75 | 8.43 | 0.009 |
-| Type 4 (flow + hub, cyclic), $P=49$, $T=2000$ | 5.12 | 0.015 | 2.06 | 1.65 | 0.004 |
-| Type 3 (queen, cyclic), $P=25$, $T=6000$ | 4.71 | 0.039 | 13.28 | 7.78 | 0.006 |
+The tables report medians over three runs per setting for version 1.5. **RE** measures the relative error of $\hat A$ using the Frobenius norm. **MAE** measures the mean absolute error of $\hat\beta$. Lower values are better for both.
 
-CASSPAR has the smallest median RE and MAE in all 72 conditions of the revision grid. With $T = 400$, it missed the distant edges of the hub of Type 4 in 5 to 49% of the repetitions. The results of version 1.0 are kept in `experiments/data_v1/` and `experiments/paper_v1/`.
+[Figures and tables](experiments/paper_v1_5/) · [Main results](experiments/data_v1_5/revision/) · [Large samples](experiments/data_v1_5/large_t/) · [Small samples](experiments/data_v1_5/small_sample.csv)
+
+**Spatially dependent covariates.** The training set contains 80% of the $T$ samples. CASSPAR uses common coefficients. All methods in a row use the same runs.
+
+| Setting | Runs | RE, naive | RE, CASSPAR | MAE, LR | MAE, naive | MAE, CASSPAR |
+|---|---:|---:|---:|---:|---:|---:|
+| Type 1, $P=49$, $T=2000$ | 3 | 2.177 | 0.039 | 4.026 | 1.521 | 0.032 |
+| Type 2, $P=49$, $T=2000$ | 3 | 1.786 | 0.014 | 3.218 | 0.979 | 0.013 |
+| Type 3, $P=49$, $T=2000$ | 3 | 4.528 | 0.121 | 6.436 | 3.976 | 0.118 |
+| Type 4, $P=49$, $T=2000$ | 3 | 3.358 | 0.051 | 1.042 | 0.896 | 0.022 |
+| Type 3, $P=25$, $T=6000$ | 3 | 3.453 | 0.059 | 6.644 | 3.519 | 0.052 |
 
 ### Common or location-specific coefficients
 
-Computed with version 1.3: the true coefficients vary among the locations with a coefficient of variation $h$; median relative error of $\hat A$ over 8 repetitions, $P=49$ (`experiments/data_v1_3/heterogeneity.csv`):
+These simulations use $P=49$ locations. The coefficient of variation $h$ measures how much the true coefficients vary across locations. At $h=0$, all locations have the same coefficients. The signal-to-noise ratio is $\mathrm{SNR}=\mathrm{sd}(X\beta)/\mathrm{sd}(e)$. The last three columns report RE for each `covariate_effects` option.
 
-| Setting | $h$ | common | local | auto |
-|---|---|---|---|---|
-| Type 4, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0 | 0.023 | 0.030 | 0.023 |
-| Type 4, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.05 | 0.333 | 0.029 | 0.029 |
-| Type 4, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.1 | 0.541 | 0.029 | 0.029 |
-| Type 4, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.2 | 0.754 | 0.031 | 0.031 |
-| Type 4, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.4 | 1.311 | 0.030 | 0.030 |
-| Type 3, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0 | 0.090 | 0.125 | 0.090 |
-| Type 3, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.05 | 0.213 | 0.125 | 0.125 |
-| Type 3, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.1 | 0.472 | 0.124 | 0.124 |
-| Type 3, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.2 | 1.013 | 0.122 | 0.122 |
-| Type 3, sd($X\beta$)/sd($e$) = 10, $N=800$ | 0.4 | 1.160 | 0.118 | 0.118 |
-| Type 4, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0 | 0.186 | 0.196 | 0.186 |
-| Type 4, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.05 | 0.197 | 0.196 | 0.197 |
-| Type 4, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.1 | 0.227 | 0.195 | 0.212 |
-| Type 4, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.2 | 0.356 | 0.191 | 0.191 |
-| Type 4, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.4 | 0.589 | 0.191 | 0.191 |
-| Type 3, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0 | 0.305 | 0.325 | 0.305 |
-| Type 3, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.05 | 0.309 | 0.325 | 0.309 |
-| Type 3, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.1 | 0.316 | 0.326 | 0.316 |
-| Type 3, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.2 | 0.340 | 0.328 | 0.328 |
-| Type 3, sd($X\beta$)/sd($e$) = 1, $N=280$ | 0.4 | 0.454 | 0.330 | 0.330 |
-
-With equal effects ($h=0$), `"common"` had a smaller median error than version 1.1 in all 36 conditions of the revision grid with spatially dependent covariates (10 repetitions; the median of the paired ratios was below 1 in 35 of them; `experiments/data_v1_3/common_vs_local.csv`).
+| Structure | SNR | $N$ | $h$ | Runs | Common (default) | Local | Auto |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Type 4 | 10 | 800 | 0 | 3 | 0.069 | 0.087 | 0.069 |
+| Type 4 | 10 | 800 | 0.05 | 3 | 0.141 | 0.087 | 0.087 |
+| Type 4 | 10 | 800 | 0.1 | 3 | 0.295 | 0.087 | 0.087 |
+| Type 4 | 10 | 800 | 0.2 | 3 | 0.780 | 0.088 | 0.088 |
+| Type 4 | 10 | 800 | 0.4 | 3 | 1.417 | 0.090 | 0.090 |
+| Type 3 | 10 | 800 | 0 | 3 | 0.165 | 0.195 | 0.165 |
+| Type 3 | 10 | 800 | 0.05 | 3 | 0.201 | 0.194 | 0.194 |
+| Type 3 | 10 | 800 | 0.1 | 3 | 0.443 | 0.194 | 0.194 |
+| Type 3 | 10 | 800 | 0.2 | 3 | 0.817 | 0.197 | 0.197 |
+| Type 3 | 10 | 800 | 0.4 | 3 | 1.253 | 0.189 | 0.189 |
+| Type 4 | 1 | 280 | 0 | 3 | 0.258 | 0.282 | 0.258 |
+| Type 4 | 1 | 280 | 0.05 | 3 | 0.253 | 0.289 | 0.253 |
+| Type 4 | 1 | 280 | 0.1 | 3 | 0.267 | 0.289 | 0.267 |
+| Type 4 | 1 | 280 | 0.2 | 3 | 0.326 | 0.288 | 0.326 |
+| Type 4 | 1 | 280 | 0.4 | 3 | 0.472 | 0.276 | 0.276 |
+| Type 3 | 1 | 280 | 0 | 3 | 0.397 | 0.432 | 0.397 |
+| Type 3 | 1 | 280 | 0.05 | 3 | 0.397 | 0.437 | 0.397 |
+| Type 3 | 1 | 280 | 0.1 | 3 | 0.408 | 0.438 | 0.408 |
+| Type 3 | 1 | 280 | 0.2 | 3 | 0.422 | 0.437 | 0.422 |
+| Type 3 | 1 | 280 | 0.4 | 3 | 0.548 | 0.448 | 0.448 |
 
 ### Small samples and sources that affect all locations
 
-`python small_sample.py`: $P=49$, $K=4$, $N=280$. "Source" is one location that affects all others; the common factor decays from that location and violates Assumption 1. Median relative error of $\hat A$ and share of the source in $\sum|\hat a_{ij}|$ over 5 repetitions (`experiments/data_v1_4/preliminary.csv`); the 200 repetitions have not been computed yet:
+These simulations use $P=49$ locations, $K=4$ covariates and $N=280$ samples. **Type 3** connects neighboring locations. A **source** is one location that affects all others. A 75:25 mixture gives 75% weight to Type 3 and 25% to the source.
 
-| Structure | sd($X\beta$)/sd($e$) | RE, 1.4 | RE, 1.3 | RE, 1.2 + auto | share, true | share, 1.4 | share, 1.2 + auto |
-|---|---|---|---|---|---|---|---|
-| Type 1 | 1 | 0.06 | 0.06 | 0.12 | 0.02 | 0.02 | 0.02 |
-| Type 2 | 1 | 0.02 | 0.02 | 0.06 | 0.02 | 0.02 | 0.02 |
-| Type 3 | 1 | 0.30 | 0.30 | 0.76 | 0.02 | 0.02 | 0.02 |
-| Type 3 | 10 | 0.16 | 0.16 | 0.55 | 0.02 | 0.02 | 0.02 |
-| Type 4 | 1 | 0.15 | 0.17 | 0.35 | 0.02 | 0.02 | 0.02 |
-| Source only | 1 | 0.05 | 1.00 | 0.13 | 1.00 | 1.00 | 1.00 |
-| Type 3 and source, 50:50 | 1 | 0.38 | 0.95 | 0.54 | 0.51 | 0.61 | 0.95 |
-| Type 3 and source, 50:50 | 10 | 0.26 | 1.40 | 0.38 | 0.51 | 0.51 | 0.60 |
-| Type 3 and source, 75:25 | 1 | 0.62 | 0.74 | 0.76 | 0.26 | 0.29 | 0.53 |
-| Type 3 + common factor | 1 | 0.63 | 0.58 | 1.30 | 0.02 | 0.05 | 0.57 |
-| 50:50 + common factor | 1 | 0.56 | 1.14 | 0.84 | 0.51 | 0.51 | 0.88 |
-| Type 3, coefficients vary (h = 0.4) | 1 | 0.32 | 0.32 | 0.79 | 0.02 | 0.02 | 0.02 |
-| Type 3, coefficients vary (h = 0.1) | 10 | 0.21 | 0.21 | 0.66 | 0.02 | 0.02 | 0.02 |
+**Source share** is the fraction of the total absolute weight in $A$ that falls in the source column. Adding a common factor to the errors makes them dependent across locations, violating Assumption 1.
 
-The table was computed with version 1.4.0. Version 1.4.1 adds the sparse candidates within $d$. In the 24 conditions of `small_sample.py` (5 seeds, `experiments/data_v1_4_1/preliminary.csv`) the medians changed by more than 0.01 only for Type 4 with $N=280$: the largest errors disappear, but the error is larger for a ratio of 1 with equal coefficients.
+[Version 1.4.1](experiments/data_v1_4_1/preliminary.csv) selects common or location-specific coefficients automatically (five runs). Version 1.5 uses common coefficients (three runs). A dash marks a setting missing from the 1.4.1 results.
 
-| Type 4, $N=280$: sd($X\beta$)/sd($e$) | $h$ | median RE, 1.4.0 | mean, 1.4.0 | median RE, 1.4.1 | mean, 1.4.1 |
-|---|---|---|---|---|---|
-| 0.5 | 0 | 0.28 | 0.29 | 0.19 | 0.19 |
-| 1 | 0 | 0.15 | 0.15 | 0.19 | 0.19 |
-| 1 | 0.1 | 0.19 | 0.22 | 0.21 | 0.21 |
-| 1 | 0.4 | 0.29 | 0.26 | 0.19 | 0.19 |
+| Structure | SNR | Runs, 1.5 | RE, 1.4.1 | RE, 1.5 | True share | Share, 1.4.1 | Share, 1.5 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Type 1 | 1 | 3 | 0.062 | 0.159 | 0.021 | 0.021 | 0.021 |
+| Type 2 | 1 | 3 | 0.024 | 0.092 | 0.024 | 0.024 | 0.025 |
+| Type 3 | 1 | 3 | 0.304 | 0.397 | 0.020 | 0.019 | 0.020 |
+| Type 4 | 0.5 | 3 | 0.192 | 0.222 | 0.022 | 0.022 | 0.025 |
+| Type 4 | 1 | 3 | 0.186 | 0.258 | 0.022 | 0.023 | 0.021 |
+| Type 3 | 10 | 3 | — | 0.304 | 0.020 | — | 0.019 |
+| Source only | 1 | 3 | 0.047 | 0.349 | 1.000 | 1.000 | 0.745 |
+| Type 3 and source, 50:50 | 1 | 3 | 0.377 | 0.373 | 0.505 | 0.609 | 0.462 |
+| Type 3 and source, 50:50 | 10 | 3 | 0.260 | 0.295 | 0.505 | 0.509 | 0.465 |
+| Type 3 and source, 75:25 | 1 | 3 | 0.618 | 0.475 | 0.262 | 0.290 | 0.220 |
+| Type 3 + common factor | 1 | 3 | 0.630 | 0.867 | 0.020 | 0.051 | 0.123 |
+| 50:50 + common factor | 1 | 3 | 0.565 | 0.492 | 0.505 | 0.514 | 0.482 |
+
+For the 50:50 mixture at SNR 1, version 1.5 recovered 70% of the true neighboring edges and 100% of the true distant edges. Of the estimated edges, 50% were true edges. The row-sum constraint does not rule out a spurious source when disturbances share a common factor.
 
 The injection molding data of Section 4 of the paper are not included in this repository.
 

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0 (unreleased; based on 1.4.1)
+
+- **Selecting connections.** Version 1.5 uses Lasso to select connections from all pairs of locations, near and far. Cross-validation sets the penalty strength. Post-Lasso then re-estimates the selected weights without the Lasso penalty.
+- **Keeping row sums below one.** The Lasso and Post-Lasso steps use a log barrier to keep the sum of absolute weights in each row of A below one (Assumption 3).
+- **Regression coefficients.** All locations now use the same coefficients by default. Set `covariate_effects="local"` to let coefficients vary by location or `"auto"` to let cross-validation choose.
+
+**Why.** In the injection-molding example, versions 1.4.0 and 1.4.1 exceeded the row-sum limit and found few strong connections between the boss area and distant locations. Version 1.5 aims to capture both nearby and distant connections within that limit.
+
+
 ## 1.4.1 (unreleased)
 
 - For every candidate distance d, the second stage of the adaptive Lasso is also applied to the fit on M_d; the pairs it keeps are a further candidate (`support_type_` "sparse", new function `adaptive_support`). It replaces the BIC subsets, which 1.4.0 had removed.
