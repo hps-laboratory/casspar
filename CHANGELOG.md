@@ -10,6 +10,8 @@ Why: without the BIC subsets, the error of Type 4 with weak covariate effects in
 
 Check against 1.4.0: seed 0 of the 36 conditions of the revision grid with spatially dependent covariates gives the same A (common coefficients); of the 24 small-sample conditions (5 seeds) only Type 4 with N = 280 changes by more than 0.01. There the median RE falls for sd ratio 0.5 (0.28 to 0.19) and h = 0.4 (0.29 to 0.19), but rises for ratio 1, h = 0 (0.15 to 0.19) and h = 0.1 (0.19 to 0.21; the mean falls from 0.22 to 0.21).
 
+Recomputed with 100 seeds (2027-01-01; `data_v1_4_1/`, `paper_v1_4_1/`; 10,400 runs without errors; baselines with the same seeds): the median RE of A and MAE of beta are smaller than those of all baselines in all 72 conditions. Type 4, N = 280, compared with 1.4.0 on the same seeds: median RE 0.29 to 0.20 (ratio 0.5), 0.17 to 0.18 (ratio 1).
+
 ## 1.4.0 (unreleased; based on 1.3.0)
 
 Combines the distance-limited candidates of 1.3 with the adaptive Lasso without a distance limit, which R. Tanaka proposed for 1.2.0.

@@ -107,17 +107,17 @@ The baselines do not depend on the version of CASSPAR; their aggregates over the
 
 `run_one.py` runs one setting. The baselines are LR (least squares of $y$ on $X$, pooled over locations), LiNGAM (DirectLiNGAM applied to $[X, y]$, pooled over locations) and CASSPAR-naive (version 0.1 of the first submission: DirectLiNGAM applied to $y$, then 2SLS; reproduced by `experiments/legacy`).
 
-**The 200 repetitions have not been recomputed with version 1.4.1.** Results of version 1.1 (200 repetitions; medians; spatially dependent covariates; relative error of $\hat A$ and MAE of $\hat\beta$; all conditions in `experiments/data_v1_1/`, figures in `experiments/paper_v1_1/`):
+Results of version 1.4.1 (100 repetitions, seeds 0-99, also for the baselines; medians; spatially dependent covariates; relative error of $\hat A$ and MAE of $\hat\beta$; all conditions in `experiments/data_v1_4_1/`, figures in `experiments/paper_v1_4_1/`):
 
 | Setting | RE, CASSPAR-naive | RE, CASSPAR | MAE, LR | MAE, CASSPAR-naive | MAE, CASSPAR |
 |---|---|---|---|---|---|
-| Type 1 (spread from the center), $P=49$, $T=2000$ | 3.21 | 0.004 | 7.93 | 5.31 | 0.003 |
-| Type 2 (left to right), $P=49$, $T=2000$ | 2.52 | 0.002 | 6.30 | 2.84 | 0.003 |
-| Type 3 (queen, cyclic), $P=49$, $T=2000$ | 5.53 | 0.070 | 12.75 | 8.43 | 0.009 |
-| Type 4 (flow + hub, cyclic), $P=49$, $T=2000$ | 5.12 | 0.015 | 2.06 | 1.65 | 0.004 |
-| Type 3 (queen, cyclic), $P=25$, $T=6000$ | 4.71 | 0.039 | 13.28 | 7.78 | 0.006 |
+| Type 1 (spread from the center), $P=49$, $T=2000$ | 3.22 | 0.003 | 7.91 | 5.05 | 0.003 |
+| Type 2 (left to right), $P=49$, $T=2000$ | 2.51 | 0.001 | 6.29 | 2.49 | 0.003 |
+| Type 3 (queen, cyclic), $P=49$, $T=2000$ | 5.50 | 0.052 | 12.72 | 8.39 | 0.008 |
+| Type 4 (flow + hub, cyclic), $P=49$, $T=2000$ | 5.11 | 0.012 | 2.06 | 1.65 | 0.003 |
+| Type 3 (queen, cyclic), $P=25$, $T=6000$ | 4.61 | 0.029 | 13.28 | 7.89 | 0.006 |
 
-CASSPAR has the smallest median RE and MAE in all 72 conditions of the revision grid. With $T = 400$, it missed the distant edges of the hub of Type 4 in 5 to 49% of the repetitions. The results of version 1.0 are kept in `experiments/data_v1/` and `experiments/paper_v1/`.
+CASSPAR has the smallest median RE and MAE in all 72 conditions of the revision grid. With $T=400$ and spatially dependent covariates, it missed at least one edge of Type 4 in 33 to 39% of the repetitions. For these results the baselines were recomputed with the same 100 seeds (`monte_carlo.py --methods LR,LiNGAM,CASSPAR-naive`) and aggregated together with CASSPAR; `finalize.py` alone would take their 200-seed aggregates from `data_v1/`. The results of versions 1.0 and 1.1 are kept in `experiments/data_v1/`, `paper_v1/`, `data_v1_1/` and `paper_v1_1/`.
 
 ### Common or location-specific coefficients
 
@@ -168,14 +168,22 @@ With equal effects ($h=0$), `"common"` had a smaller median error than version 1
 | Type 3, coefficients vary (h = 0.4) | 1 | 0.32 | 0.32 | 0.79 | 0.02 | 0.02 | 0.02 |
 | Type 3, coefficients vary (h = 0.1) | 10 | 0.21 | 0.21 | 0.66 | 0.02 | 0.02 | 0.02 |
 
-The table was computed with version 1.4.0. Version 1.4.1 adds the sparse candidates within $d$. In the 24 conditions of `small_sample.py` (5 seeds, `experiments/data_v1_4_1/preliminary.csv`) the medians changed by more than 0.01 only for Type 4 with $N=280$: the largest errors disappear, but the error is larger for a ratio of 1 with equal coefficients.
+The table was computed with version 1.4.0 and 4-5 seeds. Version 1.4.1 with 100 seeds (medians, `experiments/data_v1_4_1/small_sample.csv`; "within $d$" is `long_range=False`):
 
-| Type 4, $N=280$: sd($X\beta$)/sd($e$) | $h$ | median RE, 1.4.0 | mean, 1.4.0 | median RE, 1.4.1 | mean, 1.4.1 |
+| Structure, $N=280$ | sd($X\beta$)/sd($e$) | RE, 1.4.1 | RE, within $d$ | share, true | share, 1.4.1 |
 |---|---|---|---|---|---|
-| 0.5 | 0 | 0.28 | 0.29 | 0.19 | 0.19 |
-| 1 | 0 | 0.15 | 0.15 | 0.19 | 0.19 |
-| 1 | 0.1 | 0.19 | 0.22 | 0.21 | 0.21 |
-| 1 | 0.4 | 0.29 | 0.26 | 0.19 | 0.19 |
+| Type 1 | 0.5 / 1 | 0.07 / 0.06 | 0.07 / 0.06 | 0.02 | 0.02 |
+| Type 2 | 0.5 / 1 | 0.04 / 0.03 | 0.04 / 0.03 | 0.02 | 0.02 |
+| Type 3 | 0.5 / 1 | 0.33 / 0.31 | 0.33 / 0.31 | 0.02 | 0.02 |
+| Type 4 | 0.5 / 1 | 0.20 / 0.18 | 0.20 / 0.18 | 0.02 | 0.02 |
+| Source only | 1 | 0.04 | 0.67 | 1.00 | 1.00 |
+| Type 3 and source, 50:50 | 1 | 0.37 | 0.89 | 0.51 | 0.61 |
+| Type 3 and source, 50:50 | 10 | 0.25 | 1.30 | 0.51 | 0.51 |
+| Type 3 and source, 75:25 | 1 | 0.63 | 0.75 | 0.26 | 0.30 |
+| Type 3 + common factor | 1 | 0.61 | 0.61 | 0.02 | 0.05 |
+| 50:50 + common factor | 1 | 0.56 | 1.04 | 0.51 | 0.50 |
+
+Compared with version 1.4.0 on the same 100 seeds, the median RE of Type 4 changed from 0.29 to 0.20 (ratio 0.5) and from 0.17 to 0.18 (ratio 1).
 
 The injection molding data of Section 4 of the paper are not included in this repository.
 
