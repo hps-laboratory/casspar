@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.2 (unreleased)
+
+- The estimate on the selected support is fitted again with a logarithmic barrier on the absolute row sums (`barrier_ml`), started from the estimate without it, so that `rho_` < 1 (Assumption 3). The barrier was proposed by R. Tanaka (versions 1.2 and 1.5); here its weight is 1 / N instead of 1 / sqrt(N), and it is used only in the final fit, so the selected support is that of 1.4.1. `barrier=0` gives 1.4.1.
+- New `rho_unconstrained_`: the largest absolute row sum without the barrier. The warning is based on it. The simulation scripts record it.
+- `run_mac.sh` also computes the baselines, with the same seeds.
+
+Why: for the injection-molding data, R. Tanaka reported rho = 6.56 and 3.75 with 1.4 (2027-01-01). In a check with the same idea and a slightly different treatment of the intercept (P = 49, N = 280, 14 conditions, 3 seeds), the median RE of A was the same as with 1.4.1 or slightly smaller without a common factor in the disturbances, and smaller with one (Type 3 + factor 0.64 to 0.53; 50:50 + factor 0.57 to 0.53). The barrier does not remove the cause of rho >= 1. Whether the injection-molding data show the concentration near the boss with 1.4.2 has not been checked.
+
+Comparison with 1.5.0 (same data): 1.4.1 has the smaller median RE of A in all 72 conditions of the revision grid (3 seeds), by a factor of 1.04 to 12, mainly because 1.5.0 keeps many false edges. 1.5.0 is better for the 75:25 mixture with a source and for the 50:50 mixture with a common factor. With a strong common factor that spreads from one location and no source in A, 1.5.0 attributes 95% of the weights to that location (true share 2%) with rho = 0.65, whereas 1.4.1 gives 7% and rho > 1 (5 seeds).
+
 ## 1.4.1 (unreleased)
 
 - For every candidate distance d, the second stage of the adaptive Lasso is also applied to the fit on M_d; the pairs it keeps are a further candidate (`support_type_` "sparse", new function `adaptive_support`). It replaces the BIC subsets, which 1.4.0 had removed.

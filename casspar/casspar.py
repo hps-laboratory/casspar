@@ -1,4 +1,4 @@
-"""CASSPAR: Causal Structure Search for the Spatial Autoregressive Model (version 1.4.1).
+"""CASSPAR: Causal Structure Search for the Spatial Autoregressive Model (version 1.4.2).
 
 Model, for every sample n:
 
@@ -17,7 +17,8 @@ Estimation (see :class:`CASSPAR`):
    values of d, and sparse subsets of them, and (ii) supports without a
    distance limit from the adaptive Lasso, alone and joined with the nearest neighbors.
    The support is selected by blocked cross-validation of the held-out quasi-likelihood,
-   and the selected one is fitted without a penalty. The same score decides
+   and the selected one is fitted with a weak logarithmic barrier that keeps
+   sum_j |a_ij| < 1 in every row. The same score decides
    whether the b_i are common to all locations (more accurate if the covariates have
    the same effect everywhere) or free (A does not depend on that assumption).
 2. Coefficients. beta and alpha are estimated by least squares of (I - A) y
@@ -34,7 +35,7 @@ from scipy.optimize import minimize
 from sklearn.utils import check_array
 
 __all__ = ["CASSPAR", "neighbor_mask", "candidate_radii", "quasi_ml", "is_sub_gaussian", "adaptive_support",
-           "lasso_supports", "select_support"]
+           "lasso_supports", "select_support", "barrier_ml"]
 
 
 class CASSPAR:
@@ -65,6 +66,10 @@ class CASSPAR:
     long_range : bool, optional (default=True)
         Also try the supports of :func:`lasso_supports`, which have no distance limit. With
         ``False``, only pairs within a distance d are possible (as in version 1.3).
+    barrier : float, optional (default=1.0)
+        The final fit on the selected support minimizes the negative quasi-log-likelihood per sample minus
+        (barrier / n_samples) sum_i log(1 - sum_j |a_ij|) (:func:`barrier_ml`). With 0, this step
+        is omitted (version 1.4.1).
 
     Attributes
     ----------
@@ -74,16 +79,21 @@ class CASSPAR:
     effects_scores_ : dict
         Cross-validation score of each choice.
     rho_ : float
-        Largest absolute row sum of A. A value of 1 or more (reported by a warning) contradicts
-        the assumptions, e.g. because the disturbances of different locations are correlated.
+        Largest absolute row sum of A (smaller than 1 with the barrier).
+    rho_unconstrained_ : float
+        Largest absolute row sum of the estimate on the same support without the barrier. A value of 1 or
+        more (reported by a warning) contradicts the assumptions, e.g. because the disturbances of
+        different locations are correlated. The barrier hides this in ``rho_``, so report both.
     """
 
     def __init__(self, coords=None, cv_folds=3, samples_per_candidate=12.0, max_radii=5, disturbances="auto",
-                 covariate_effects="auto", long_range=True):
+                 covariate_effects="auto", long_range=True, barrier=1.0):
         if covariate_effects not in ("auto", "common", "local"):
             raise ValueError('covariate_effects must be "auto", "common" or "local".')
         if disturbances not in ("auto", "sub", "super"):
             raise ValueError('disturbances must be "auto", "sub" or "super".')
+        if not (np.isfinite(barrier) and barrier >= 0):
+            raise ValueError("barrier must be a nonnegative number.")
         self._coords = None if coords is None else np.asarray(coords, dtype=float)
         self._cv_folds = int(cv_folds)
         self._samples_per_candidate = float(samples_per_candidate)
@@ -91,6 +101,7 @@ class CASSPAR:
         self._disturbances = disturbances
         self._covariate_effects = covariate_effects
         self._long_range = bool(long_range)
+        self._barrier = float(barrier)
         self._A = None
         self._coef = None
         self._intercept = None
@@ -125,10 +136,14 @@ class CASSPAR:
         self.covariate_effects_ = min(self.effects_scores_, key=self.effects_scores_.get)
         sel = fits[self.covariate_effects_]
         A = sel["adjacency"]
+        self.rho_unconstrained_ = float(np.abs(A).sum(axis=1).max())
+        if self._barrier > 0 and A.any():
+            A = barrier_ml(Yc, Xc, A, sel["sub_gaussian"], self.covariate_effects_ == "common", self._barrier)
         coef, intercept = _coefficients(Y, X, A)
         self._A, self._coef, self._intercept, self._selection = A, coef, intercept, sel
-        if self.rho_ >= 1:
-            warnings.warn(f"The largest absolute row sum of A is {self.rho_:.2f} >= 1: the assumptions may not hold "
+        if self.rho_unconstrained_ >= 1:
+            warnings.warn("Without the barrier, the largest absolute row sum of A is "
+                          f"{self.rho_unconstrained_:.2f} >= 1: the assumptions may not hold "
                           "(e.g. spatially correlated disturbances), so A should be interpreted with care.")
         return self
 
@@ -490,8 +505,10 @@ def _residual_maker(X, common):
     return lambda E: E - np.einsum("pnk,pk->np", Q, np.einsum("pnk,np->pk", Q, E))
 
 
-def _penalized_ml(Y, residual, A0, s0, weights, sub_gaussian, maxiter=500):
+def _penalized_ml(Y, residual, A0, s0, weights, sub_gaussian, maxiter=500, mu=0.0):
     """Minimize the negative quasi-log-likelihood plus sum w_ij |a_ij| over the pairs with a finite weight.
+
+    With mu > 0, the barrier -mu sum_i log(1 - sum_j |a_ij|) is added (A0 must satisfy the constraint).
 
     The coefficients of the covariates are eliminated by least squares. Starts from A0 and the
     logarithms s0 of the scales, and returns both estimates.
@@ -499,6 +516,7 @@ def _penalized_ml(Y, residual, A0, s0, weights, sub_gaussian, maxiter=500):
     N, P = Y.shape
     idx = np.where(np.isfinite(weights))
     m, w = len(idx[0]), weights[idx]
+    row = idx[0]
 
     def f(z):  # A = U - V with U, V >= 0
         A = np.zeros((P, P))
@@ -510,10 +528,17 @@ def _penalized_ml(Y, residual, A0, s0, weights, sub_gaussian, maxiter=500):
             R = residual(Y @ B.T) / sig
             G, dG = _G(R, sub_gaussian)
             val = -logdet + z[2 * m:].sum() + G.mean(0).sum() + w @ (z[:m] + z[m:2 * m])
+            q = w
+            if mu > 0:
+                room = 1.0 - np.bincount(row, z[:m] + z[m:2 * m], minlength=P)
+                if room.min() <= 0:
+                    return _REJECTED, np.zeros_like(z)
+                val -= mu * np.log(room).sum()
+                q = w + mu / room[row]
             if sign <= 0 or not np.isfinite(val):
                 return _REJECTED, np.zeros_like(z)
             g = (np.linalg.inv(B).T - residual(dG / sig).T @ Y / N)[idx]
-        return val, np.concatenate([g + w, w - g, 1.0 - (dG * R).mean(0)])
+        return val, np.concatenate([g + q, q - g, 1.0 - (dG * R).mean(0)])
 
     a = A0[idx]
     res = _minimize(f, np.concatenate([np.maximum(a, 0), np.maximum(-a, 0), s0]),
@@ -522,6 +547,29 @@ def _penalized_ml(Y, residual, A0, s0, weights, sub_gaussian, maxiter=500):
     A = np.zeros((P, P))
     A[idx] = res.x[:m] - res.x[m:2 * m]
     return np.where(np.abs(A) > 1e-6, A, 0.0), res.x[2 * m:]
+
+
+def barrier_ml(Y, X, A, sub_gaussian=False, common=True, barrier=1.0):
+    """Refit the nonzero elements of A with sum_j |a_ij| < 1 kept by a logarithmic barrier (proposed by R. Tanaka).
+
+    Minimizes the negative quasi-log-likelihood per sample minus (barrier / N) sum_i log(1 - sum_j |a_ij|).
+    The barrier has the total weight of a few samples, so it is negligible for large N if the true row sums
+    are smaller than 1. Starts from A, with the rows whose absolute sum exceeds 0.95 scaled to 0.95, and restarts
+    L-BFGS-B until the estimate no longer changes, because a single run can stop early near the barrier.
+    Y and X must be centered at every location. Returns the new estimate of A.
+    """
+    N, P = Y.shape
+    residual = _residual_maker(X, common)
+    weights = np.where(A != 0, 0.0, np.inf)
+    A = A * np.minimum(1.0, 0.95 / np.maximum(np.abs(A).sum(axis=1, keepdims=True), 1e-12))
+    s = np.log(residual(Y - Y @ A.T).std(0) + 1e-12)
+    for _ in range(100):
+        previous = A
+        A, s = _penalized_ml(Y, residual, A, s, weights, sub_gaussian, maxiter=5000, mu=barrier / N)
+        if np.abs(A - previous).max() < 1e-4:
+            return A
+    warnings.warn("The fit with the barrier did not converge.")
+    return A
 
 
 def adaptive_support(Y, X, A, sub_gaussian=False, common=True, log_scales=None):

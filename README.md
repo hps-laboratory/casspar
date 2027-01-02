@@ -12,7 +12,7 @@ $$
 
 $A$ (the spatial weight matrix scaled by $\rho$) is regarded as the weighted adjacency matrix of a causal graph, which may be cyclic, and it is estimated from data together with $\beta$.
 
-## Method (version 1.4.1)
+## Method (version 1.4.2)
 
 **Step 1: spatial structure.** The disturbances $e_i = y_i - \sum_j a_{ij} y_j - \gamma_i^\top x_i$ (all variables centered at each location) are fitted by quasi-maximum likelihood **jointly** in $A$, the coefficients $\gamma_i$ of the covariates of each location, and the scales $\sigma_i$:
 
@@ -25,7 +25,8 @@ with $|a_{ij}| \le 1$ and $A$ restricted to a candidate support, started from $A
 - $G(u) = u^4/4$ for sub-Gaussian disturbances (negative excess kurtosis) and $\log\cosh u$ for super-Gaussian ones. The theory takes the sign as known (`disturbances="sub"` or `"super"`); by default (`"auto"`) it is estimated from the disturbances of a first fit with $\log\cosh$ on the smallest candidate support.
 - The candidate supports are of two kinds. (i) The pairs within a distance $d$, for at most 5 distances whose mean number of candidates per location is at most $N/12$ (without `coords`: all pairs), and, for each $d$, the subset of these pairs that remains after the second stage of the adaptive Lasso described next. (ii) Supports without a distance limit from the adaptive Lasso: for $\lambda = c\sqrt{\log P/N}$, $c \in \{4, 2, 1, 0.5\}$, the objective above plus $\lambda\sum|a_{ij}|$ is minimized over all pairs, followed by a second fit with the weights $\log(NP^2)/(N|\hat a_{ij}|)$; each support is tried alone and joined with the nearest neighbors. Every candidate is fitted without a penalty, and the support is selected by 3-fold blocked cross-validation of the held-out quasi-likelihood. The Lasso only proposes candidates; consistency requires that $\lambda \to 0$ as $N \to \infty$, which holds for this choice, while the multipliers $c$ are arbitrary. `long_range=False` leaves out (ii).
 - `covariate_effects` decides whether the $\gamma_i$ are common to all locations (`"common"`) or free (`"local"`). By default (`"auto"`), both are fitted and the one with the smaller cross-validation score is kept (`covariate_effects_`). Common coefficients are more accurate if the covariates have the same effect everywhere, but small differences among the locations are absorbed into $\hat A$.
-- A largest absolute row sum of 1 or more contradicts Assumption 3 below. The estimate is returned with a warning (up to version 1.3, $\hat A = 0$ was returned if $|a_{ij}| = 1$ was reached).
+- The final fit on the selected support adds the barrier $-\frac{1}{N}\sum_i \log(1 - \sum_j |a_{ij}|)$ to the objective (proposed by R. Tanaka; version 1.5 uses the weight $1/\sqrt N$), so that Assumption 3 below holds for $\hat A$. Its weight tends to zero, so $\hat A$ remains consistent if the assumptions hold. The selection of the support is not affected. `barrier=0` omits this step (version 1.4.1).
+- `rho_unconstrained_` is the largest absolute row sum before this step. A value of 1 or more contradicts Assumption 3 and gives a warning. It should be reported together with `rho_`, because the barrier hides the problem but does not remove its cause.
 
 Version 1.0 first regressed $y$ on the covariates of all locations (`n_locations * n_covariates` coefficients per location) and then estimated $A$ from the residuals. That needs $N > PK + 1$ and fails when $N$ is not much larger than $PK$, because the residuals have few degrees of freedom and become nearly Gaussian. The joint fit has at most $K$ covariate coefficients per location.
 
@@ -41,7 +42,7 @@ $\rho$ and $W$ are reported as $\hat\rho = \max_i \sum_j |\hat a_{ij}|$ and $\wi
 
 Proposition 1: $A$ and $\beta$ are identified. Proposition 2: if the excess kurtoses of the errors are all negative and $G(u)=u^4/4$, then $\hat A$ (including the selected support), $\hat\beta$, $\hat\rho$ and $\widehat W$ are consistent, without any condition on the quasi-likelihood; if they are all positive, consistency holds under the condition that the minimizers of the population quasi-likelihood separate the errors. The results concern the global minimizer and a known sign of the kurtosis. The proofs are in the Supplementary Material of the paper.
 
-Spatially correlated or Gaussian errors violate Assumption 1, and $\hat A$ is then not consistent. Part of the error correlation is absorbed into $\hat A$, so it may not be visible in the residuals; `rho_` $\ge 1$ is a warning sign.
+Spatially correlated or Gaussian errors violate Assumption 1, and $\hat A$ is then not consistent. Part of the error correlation is absorbed into $\hat A$, so it may not be visible in the residuals; `rho_unconstrained_` $\ge 1$ is a warning sign.
 
 ## Installation
 
@@ -92,22 +93,22 @@ bash run_mac.sh small     # only the small samples
 bash run_mac.sh grid      # only the examples of the paper
 ```
 
-`run_mac.sh` prepares the environment of `uv.lock` in `.venv`, runs the steps below in parallel, and packs the results into `casspar_v1.4.1_results.zip`. It can be interrupted; the same command resumes. The 200 seeds need about 170 core hours (small samples 75, the examples of the paper 95; estimated from one seed on Linux). The steps can also be run one by one:
+`run_mac.sh` prepares the environment of `uv.lock` in `.venv`, runs the steps below in parallel, and packs the results into `casspar_v1.4.2_results.zip`. It can be interrupted; the same command resumes. 100 seeds (`SEEDS=100`) took 97 core hours with version 1.4.1 on a MacBook Air M4, i.e. about 24 hours with 4 parallel runs (small samples 24 core hours, the examples of the paper 73). The steps can also be run one by one:
 
 ```bash
 cd experiments
-python monte_carlo.py revision --methods CASSPAR --n-jobs 8   # 4 types x P {9,25,49} x T {400,1000,2000} x X {indep, spatial}, 200 seeds
-python monte_carlo.py large_t --methods CASSPAR --n-jobs 8    # P = 25, T = 6000
+python monte_carlo.py revision --n-jobs 8   # 4 types x P {9,25,49} x T {400,1000,2000} x X {indep, spatial}, 200 seeds
+python monte_carlo.py large_t --n-jobs 8    # P = 25, T = 6000
 python small_sample.py --n-seeds 200 --n-jobs 8               # P = 49, K = 4, few samples
-python finalize.py revision large_t                           # aggregate, add the baselines of data_v1 -> data_v1_4_1/
-python make_paper.py                                          # figures and table of the paper -> paper_v1_4_1/
+python finalize.py revision large_t                           # aggregate -> data_v1_4_2/
+python make_paper.py                                          # figures and table of the paper -> paper_v1_4_2/
 ```
 
-The baselines do not depend on the version of CASSPAR; their aggregates over the same 200 data sets are taken from `data_v1/`. `monte_carlo.py` without `--methods` recomputes them.
+The baselines are computed with the same seeds. They do not depend on the version of CASSPAR; `--methods CASSPAR` leaves them out, and `finalize.py` then takes their aggregates over 200 seeds from `data_v1/`.
 
 `run_one.py` runs one setting. The baselines are LR (least squares of $y$ on $X$, pooled over locations), LiNGAM (DirectLiNGAM applied to $[X, y]$, pooled over locations) and CASSPAR-naive (version 0.1 of the first submission: DirectLiNGAM applied to $y$, then 2SLS; reproduced by `experiments/legacy`).
 
-Results of version 1.4.1 (100 repetitions, seeds 0-99, also for the baselines; medians; spatially dependent covariates; relative error of $\hat A$ and MAE of $\hat\beta$; all conditions in `experiments/data_v1_4_1/`, figures in `experiments/paper_v1_4_1/`):
+The results of version 1.4.2 have not been computed yet. Results of version 1.4.1 (100 repetitions, seeds 0-99, also for the baselines; medians; spatially dependent covariates; relative error of $\hat A$ and MAE of $\hat\beta$; all conditions in `experiments/data_v1_4_1/`, figures in `experiments/paper_v1_4_1/`):
 
 | Setting | RE, CASSPAR-naive | RE, CASSPAR | MAE, LR | MAE, CASSPAR-naive | MAE, CASSPAR |
 |---|---|---|---|---|---|

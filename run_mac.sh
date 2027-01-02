@@ -1,5 +1,5 @@
 #!/bin/bash
-# Recompute the numerical example of the paper with CASSPAR 1.4.1 (macOS or Linux).
+# Recompute the numerical example of the paper with CASSPAR 1.4.2 (macOS or Linux).
 #
 #   bash run_mac.sh            all steps: 200 seeds
 #   bash run_mac.sh grid       only the examples of the paper (revision grid and T = 6000)
@@ -40,9 +40,9 @@ if [ "$MODE" = check ]; then
     run monte_carlo.py check --n-seeds 5 --n-jobs "$JOBS" --methods LR,LiNGAM,CASSPAR-naive,CASSPAR
     "$PY" -c "
 from aggregate import load_results
-d = load_results('results/v1_4_1_check')
+d = load_results('results/v1_4_2_check')
 print(d.groupby('W_type')[['A_relerr_CASSPAR', 'beta_MAE_CASSPAR', 'beta_MAE_LR', 'elapsed_s']].median().round(3))
-assert len(d) == 20, 'some runs failed: see results/v1_4_1_check/results.jsonl'
+assert len(d) == 20, 'some runs failed: see results/v1_4_2_check/results.jsonl'
 print('OK')"
     exit 0
 fi
@@ -53,22 +53,22 @@ if [ "$MODE" != grid ]; then
 fi
 if [ "$MODE" != small ]; then
     echo "== revision grid"
-    run monte_carlo.py revision --methods CASSPAR --n-seeds "$SEEDS" --n-jobs "$JOBS"
+    run monte_carlo.py revision --methods LR,LiNGAM,CASSPAR-naive,CASSPAR --n-seeds "$SEEDS" --n-jobs "$JOBS"
     echo "== T = 6000"
-    run monte_carlo.py large_t --methods CASSPAR --n-seeds "$SEEDS" --n-jobs "$JOBS"
+    run monte_carlo.py large_t --methods LR,LiNGAM,CASSPAR-naive,CASSPAR --n-seeds "$SEEDS" --n-jobs "$JOBS"
     echo "== tables and figures"
     "$PY" finalize.py revision large_t
     run make_paper.py
 fi
-ZIP="$PWD/../casspar_v1.4.1_results.zip"
+ZIP="$PWD/../casspar_v1.4.2_results.zip"
 rm -f "$ZIP"
 "$PY" - "$ZIP" <<'PY'
 import sys, zipfile
 from pathlib import Path
 with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
-    for d in ("results/v1_4_1_small_sample", "results/v1_4_1_revision", "results/v1_4_1_large_t", "data_v1_4_1", "paper_v1_4_1"):
+    for d in ("results/v1_4_2_small_sample", "results/v1_4_2_revision", "results/v1_4_2_large_t", "data_v1_4_2", "paper_v1_4_2"):
         for p in sorted(Path(d).rglob("*")):
             if p.is_file():
                 z.write(p)
 PY
-echo "== finished: casspar_v1.4.1_results.zip"
+echo "== finished: casspar_v1.4.2_results.zip"
